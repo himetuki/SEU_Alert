@@ -66,7 +66,7 @@ _PAGE_TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#050b0a">
-<title>QQ消息集散 · 后台管理</title>
+<title>SEU 消息集散 · 后台管理</title>
 <!----HARMONY_JS---->
 <style>
 :root{
@@ -379,7 +379,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
   <aside class="drawer" aria-label="主导航">
     <div class="drawer-header">
       <div class="logo"><span data-icon="planet" data-icon-size="25"></span></div>
-      <div><h1>QQ消息集散</h1><small>Mission Control</small></div>
+      <div><h1>SEU 消息集散</h1><small>Mission Control</small></div>
     </div>
     <nav class="drawer-nav" id="drawerNav">
       <div class="grp">概览</div>
@@ -1969,7 +1969,7 @@ class AdminContext(ReviewAdmin):
         item = ClassifiedEvent(
             event_id="test-push", groups=["(测试)"], cat="notice", cat2="notice",
             is_info=1.0, urg=2, action="know", has_ddl=False,
-            raw_text="这是一条来自「QQ消息集散」后台的测试推送。如果你收到了它，"
+            raw_text="这是一条来自「SEU 消息集散」后台的测试推送。如果你收到了它，"
                      "说明 PushPlus 通道工作正常。", created_at=int(time.time()))
         d = PushPlusDeliverer(default_token=token or s.pushplus_token)
         detail = asyncio.run_coroutine_threadsafe(

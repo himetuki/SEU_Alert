@@ -52,6 +52,13 @@ def test_page_has_no_external_runtime_assets():
     assert not re.search(r"<img[^>]+src=[\"']https?://", page, re.I)
 
 
+def test_ui_brand_is_seu_message_hub():
+    page = _PAGE
+    assert "<title>SEU 消息集散 · 后台管理</title>" in page
+    assert "<h1>SEU 消息集散</h1>" in page
+    assert "QQ消息集散" not in page
+
+
 def test_core_selectors_and_routes_remain():
     page = _PAGE
     for view in ("dashboard", "reminders", "stream", "sources",
