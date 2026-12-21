@@ -69,7 +69,8 @@ jobs:
       - name: 构建便携版
         # 用 pwsh（PowerShell 7）：Windows PowerShell 5.1 会把无 BOM 的 UTF-8 脚本
         # 按 ANSI 解析，中文字符串字面量会直接语法报错。脚本本身已带 UTF-8 BOM 兜底。
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File win/build_portable.ps1 -Python python
+        # CI 不持有本地自签名证书，默认明确跳过签名；正式分发应改为 -CertificateThumbprint。
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File win/build_portable.ps1 -Python python -SkipSigning
       - name: 校验产物
         shell: pwsh
         run: |

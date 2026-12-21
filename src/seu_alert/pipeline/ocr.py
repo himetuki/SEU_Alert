@@ -23,6 +23,8 @@ from typing import Optional
 
 import httpx
 
+from ..credentials import clean_api_key
+
 
 class OcrError(Exception):
     pass
@@ -35,7 +37,7 @@ class HttpOcrProvider:
                  client: Optional[httpx.AsyncClient] = None,
                  timeout: float = 30.0) -> None:
         self.endpoint = endpoint
-        self.api_key = api_key
+        self.api_key = clean_api_key(api_key)
         self.timeout = timeout
         self._client = client
 

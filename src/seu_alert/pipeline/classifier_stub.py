@@ -24,6 +24,7 @@ from ..contracts import ClassifiedEvent, RawEvent
 
 CATS = ("homework", "exam", "competition", "research", "exchange",
         "lecture", "task", "notice", "chat")
+_CATEGORY_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 
 
 @dataclass(frozen=True)
@@ -98,15 +99,43 @@ def _fallback() -> RuleSet:
                    _FALLBACK_NOTICE, _FALLBACK_NEWS, {})
 
 
+def _category_id(value) -> str:
+    return str(value or "").strip()
+
+
+def _valid_category(value, allowed: Optional[set[str]]) -> bool:
+    cat = _category_id(value)
+    return bool(_CATEGORY_ID_RE.fullmatch(cat)) and (allowed is None or cat in allowed)
+
+
+def _tree_categories(p: Path) -> Optional[set[str]]:
+    """tree.yml 是主类目录的权威；缺失或非法时放宽到合法 ID 格式。"""
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        cats = data.get("categories")
+        if isinstance(cats, dict) and cats:
+            allowed = {_category_id(c) for c in cats}
+            if all(_valid_category(c, None) for c in allowed):
+                return allowed
+    except (OSError, yaml.YAMLError, AttributeError):
+        pass
+    return None
+
+
 def load_rules(path: str | Path | None = None) -> RuleSet:
     """读分类配置；按 mtime 缓存；异常时回退内置规则。"""
     global _cache
     p = config_path(path)
+    tree_path = p.with_name("tree.yml")
     try:
-        mtime = p.stat().st_mtime
+        tree_key = tree_path.stat().st_mtime_ns
+    except OSError:
+        tree_key = None
+    try:
+        mtime = p.stat().st_mtime_ns
     except OSError:
         return _fallback()
-    key = (str(p.resolve()), mtime)
+    key = (str(p.resolve()), mtime, tree_key)
     if _cache and _cache[0] == key:
         return _cache[1]
 
@@ -115,12 +144,14 @@ def load_rules(path: str | Path | None = None) -> RuleSet:
     except (yaml.YAMLError, OSError):
         return _fallback()
 
+    allowed = _tree_categories(tree_path)
+
     rules: list[Rule] = []
     for raw in data.get("rules") or []:
         if not isinstance(raw, dict):
             continue
-        cat = str(raw.get("cat") or "").strip()
-        if cat not in CATS:
+        cat = _category_id(raw.get("cat"))
+        if not _valid_category(cat, allowed):
             continue
         keywords = tuple(str(x).strip() for x in (raw.get("keywords") or [])
                          if str(x).strip())
@@ -139,20 +170,24 @@ def load_rules(path: str | Path | None = None) -> RuleSet:
         return _fallback()
 
     fb = data.get("fallback") if isinstance(data.get("fallback"), dict) else {}
-    default = (str(fb.get("cat") or "notice"),
-               int(fb.get("urg", 1)), str(fb.get("action") or "know"))
+    default_cat = _category_id(fb.get("cat"))
+    if not _valid_category(default_cat, allowed):
+        default_cat = "notice" if allowed is None or "notice" in allowed else \
+            next(iter(allowed), "notice")
+    default = (default_cat, int(fb.get("urg", 1)),
+               str(fb.get("action") or "know"))
     ov = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
     notice = tuple(str(x).strip() for x in
                    (ov.get("notice_title") or _FALLBACK_NOTICE) if str(x).strip())
     news = tuple(str(x).strip() for x in
                  (ov.get("news_title") or _FALLBACK_NEWS) if str(x).strip())
-    prefixes = {str(k).strip(): str(v).strip()
+    prefixes = {str(k).strip(): _category_id(v)
                 for k, v in (data.get("prefix_categories") or {}).items()
-                if str(k).strip() and str(v).strip() in CATS}
+                if str(k).strip() and _valid_category(v, allowed)}
 
     def _cats(value) -> tuple[str, ...]:
-        return tuple(str(x).strip() for x in (value or [])
-                     if str(x).strip() in CATS)
+        return tuple(_category_id(x) for x in (value or [])
+                     if _valid_category(x, allowed))
 
     source_cats = {str(k).strip(): _cats(v)
                    for k, v in (data.get("source_categories") or {}).items()
@@ -184,7 +219,7 @@ def classify_text(text: str, ruleset: RuleSet | None = None,
     def default() -> tuple[str, int, str]:
         if ok(rs.default[0]):
             return rs.default
-        if ok("notice"):
+        if ok(notice_cat or ""):
             return "notice", 1, "know"
         return (next(iter(allowed_set), "notice"), 1, "know")
 
@@ -194,12 +229,13 @@ def classify_text(text: str, ruleset: RuleSet | None = None,
     core = re.sub(r"^(?:【[^】]*】\s*)+", "", title).strip() or title
     lt, lb = core.lower(), body.lower()
 
-    if ok("notice"):
+    notice_cat = "notice" if allowed_set is None or "notice" in allowed_set else None
+    if notice_cat:
         for pat in rs.notice_markers:
             if pat in title:
-                return "notice", 1, "know", 1
+                return notice_cat, 1, "know", 1
         if any(p in core for p in rs.news_markers):   # 新闻/报道类
-            return "notice", 1, "know", 1
+            return notice_cat, 1, "know", 1
 
     # 栏目前缀直判（【讲座】【国际交流】【公示】…），不在白名单则跳过
     for token in _PREFIX_RE.findall(title):
@@ -250,11 +286,21 @@ def classify_stub(ev: RawEvent, event_id: str,
                                         allow_body=allow_body,
                                         allowed=allowed)
     has_ddl = bool(_DATE_RE.search(ev.text))
+    deadline = None
+    catalog = None
+    try:
+        from ..config import load_tree
+        from .taxonomy import default_catalog
+        tree_path = Path(os.environ.get("CONFIG_DIR", "./config")) / "tree.yml"
+        catalog = load_tree(tree_path).catalog if tree_path.is_file() else default_catalog()
+    except Exception:
+        pass
+    cat2 = catalog.normalize_secondary(cat, None) if catalog is not None else cat
     return ClassifiedEvent(
         event_id=event_id,
         groups=[ev.group_id],
         cat=cat,
-        cat2=cat,                       # 规则分类器不产次类别
+        cat2=cat2 or cat,               # 规则分类器也输出主类下的默认次类（ADR-042）
         is_info=1.0,
         urg=urg,
         action=action,

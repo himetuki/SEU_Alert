@@ -177,3 +177,86 @@ def test_invalid_env_rejected(tmp_path):
     body["env"]["REMINDER_OFFSETS"] = [0, 200]
     with pytest.raises(ValueError):
         settings_schema.save_settings(tmp_path / ".env", cfg, body)
+
+
+def test_env_schema_has_jev_model():
+    """JEV 模型 ID 属于模型连接配置，必须在「配置概览」页可改（ADR-039）。"""
+    item = next(i for i in settings_schema.ENV_SCHEMA if i["key"] == "JEV_MODEL")
+    assert item["section"] == "模型" and item["type"] == "text"
+    assert item.get("default") == "NeoHorse-Jev-4B"
+
+
+def _group(gid, **kw):
+    """配置页提交的一条群画像（字段与 collectSettings 对齐）。"""
+    base = {"id": gid, "name": gid, "kind": "other", "scope": "school",
+            "prefilter": [], "default_cats": [], "roles": [], "filter_mode": "off",
+            "whitelist": [], "blacklist": [], "roles_allow": [], "roles_deny": [],
+            "dry_run": False, "log_filtered": True}
+    base.update(kw)
+    return base
+
+
+def test_web_channel_kind_survives_roundtrip(tmp_path):
+    """回归：配置页曾缺 web 选项，保存会把网站频道改成课程群并丢掉课程绑定。"""
+    cfg = _mk(tmp_path)
+    payload = {"groups": {"groups": [
+        _group("web-jwc", name="教务处", kind="web"),
+        _group("111", name="马原群", kind="course", course="马原"),
+    ], "role_prior": []}}
+    settings_schema.save_settings(tmp_path / ".env", cfg, payload)
+    data = yaml.safe_load((cfg / "groups.yml").read_text(encoding="utf-8"))
+    assert data["groups"]["web-jwc"]["kind"] == "web"
+    assert data["groups"]["111"]["course"] == "马原"
+
+
+def test_course_group_requires_course(tmp_path):
+    """课程群不绑课程会让 load_groups 拒绝整个文件，保存时就该明确报错。"""
+    cfg = _mk(tmp_path)
+    payload = {"groups": {"groups": [
+        _group("111", name="马原群", kind="course", course="")], "role_prior": []}}
+    with pytest.raises(ValueError) as ei:
+        settings_schema.save_settings(tmp_path / ".env", cfg, payload)
+    assert "必须绑定课程" in str(ei.value)
+
+
+def test_secondary_categories_roundtrip(tmp_path):
+    cfg = _mk(tmp_path)
+    body = _payload()
+    body["tree"]["secondary_categories"] = {
+        "homework": [{"id": "problem_set", "label": "习题", "criteria": "习题册"}],
+        "exam": [{"id": "midterm", "label": "期中", "criteria": "期中考试"}],
+    }
+    settings_schema.save_settings(tmp_path / ".env", cfg, body)
+    data = yaml.safe_load((cfg / "tree.yml").read_text(encoding="utf-8"))
+    assert data["secondary_categories"]["homework"][0]["id"] == "problem_set"
+
+
+def test_secondary_over_16_rejected(tmp_path):
+    cfg = _mk(tmp_path)
+    body = _payload()
+    body["tree"]["secondary_categories"] = {
+        "homework": [{"id": f"sub{i}", "label": str(i)} for i in range(17)]}
+    with pytest.raises(ValueError, match="16"):
+        settings_schema.save_settings(tmp_path / ".env", cfg, body)
+
+
+def test_hierarchical_group_refs_preserved(tmp_path):
+    cfg = _mk(tmp_path)
+    body = _payload()
+    body["groups"] = {"groups": [
+        _group("111", kind="course", course="马原",
+               default_cats=["homework:problem_set", "exam"])], "role_prior": []}
+    settings_schema.save_settings(tmp_path / ".env", cfg, body)
+    data = yaml.safe_load((cfg / "groups.yml").read_text(encoding="utf-8"))
+    assert data["groups"]["111"]["default_cats"] == ["homework:problem_set", "exam"]
+
+
+def test_save_rejects_template_or_non_ascii_api_key(tmp_path):
+    cfg = _mk(tmp_path)
+    body = _payload()
+    body["env"]["CHAT_API_KEY"] = "sk_在这里填平台密钥"
+    with pytest.raises(ValueError, match="占位值"):
+        settings_schema.save_settings(tmp_path / ".env", cfg, body)
+    body["env"]["CHAT_API_KEY"] = "真实密钥"
+    with pytest.raises(ValueError, match="ASCII"):
+        settings_schema.save_settings(tmp_path / ".env", cfg, body)

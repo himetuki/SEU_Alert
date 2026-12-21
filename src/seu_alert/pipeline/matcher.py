@@ -48,8 +48,8 @@ def match(sub: Subscription, item: ClassifiedEvent, now: datetime) -> Match | No
     # 群维度
     if "*all" not in sub.groups and not (set(item.groups) & set(sub.groups)):
         return None
-    # 类别维度（OR 语义；空 cats = 不收）
-    if item.cat not in sub.cats and item.cat2 not in sub.cats:
+    # ADR-042：cat2 是主类下的次类，不再是第二个主类；订阅只按主类匹配
+    if item.cat not in sub.cats:
         return None
     # 关键词维度
     if any(w in item.raw_text for w in sub.exc):

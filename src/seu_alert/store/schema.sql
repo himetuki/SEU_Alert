@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS items (           -- ClassifiedEvent（分类树输�
   low_conf      INTEGER NOT NULL DEFAULT 0,
   verified      INTEGER NOT NULL DEFAULT 0,   -- +1 核验确认数（ADR-023）
   reminded_json TEXT NOT NULL DEFAULT '[]',   -- 已发临期提醒档位（ADR-023）
+  review_lock   INTEGER NOT NULL DEFAULT 0,   -- 管理员已确认/已改写：重审默认不覆盖（ADR-035）
+  review_note   TEXT,                         -- 纠偏备注
   raw_text      TEXT NOT NULL,
   model_calls_json TEXT,
   created_at    INTEGER NOT NULL
@@ -77,12 +79,13 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_user ON deliveries(user_qq, created_at
 CREATE TABLE IF NOT EXISTS labels (          -- 人工标注 / 负反馈 / 复核确认
   label_id   INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id   TEXT,
-  source     TEXT NOT NULL,                  -- goldset | feedback | review
+  source     TEXT NOT NULL,                  -- goldset | feedback | review | shadow
   cat        TEXT,
   cat2       TEXT,
   urg        INTEGER,
   deadline   TEXT,
   note       TEXT,
+  prev_cat   TEXT,                           -- 纠偏前的类别（ADR-035：复核样本的原判定）
   created_at INTEGER NOT NULL
 );
 
@@ -96,21 +99,26 @@ CREATE TABLE IF NOT EXISTS audit (           -- 配置变更审计（画像/过�
   created_at  INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS model_calls (     -- 模型调用与用量（配额监控）
+CREATE TABLE IF NOT EXISTS model_calls (     -- 模型调用与用量（配额监控；ADR-035 起每次模型调用都写入）
   call_id     INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint    TEXT NOT NULL,                 -- jev | chat
   model       TEXT,
   state_hash  TEXT,
   questions   INTEGER,
-  resp_json   TEXT,
+  resp_json   TEXT,                          -- 原始响应（截断）
   latency_ms  INTEGER,
   trace_id    TEXT,
   in_tokens   INTEGER,
   out_tokens  INTEGER,
   ok          INTEGER NOT NULL,
   err         TEXT,
-  created_at  INTEGER NOT NULL
+  created_at  INTEGER NOT NULL,
+  layer       TEXT NOT NULL DEFAULT '',      -- jev | big | small | vision
+  stage       TEXT NOT NULL DEFAULT '',      -- root | branch | review | normalize | ocr | wechat | extract | test
+  ref         TEXT,                          -- 关联的 event / submission / 任务 id
+  verdict_json TEXT                          -- 判定摘要（类别、置信度、理由等）
 );
+CREATE INDEX IF NOT EXISTS idx_model_calls_time ON model_calls(created_at);
 
 CREATE TABLE IF NOT EXISTS filtered_log (    -- 预筛丢弃记录（可审计，防静默漏报）
   filter_id   INTEGER PRIMARY KEY AUTOINCREMENT,

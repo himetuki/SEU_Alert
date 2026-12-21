@@ -3,6 +3,7 @@
 
 PyInstaller one-dir 打包本文件；运行期数据/配置目录 = 二进制同级目录。
 主机/端口可用环境变量覆盖：ADMIN_HOST / ADMIN_PORT（默认 0.0.0.0 / 8000）。
+非本机监听必须设置 ADMIN_TOKEN，否则 admin.main 会拒绝启动。
 """
 import os
 

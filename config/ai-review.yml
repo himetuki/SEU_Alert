@@ -1,0 +1,40 @@
+# AI 语义审核引擎配置（ADR-035）。后台「AI 语义审核」页可视化编辑，
+# 保存后热生效，无需重启。字段说明见 docs/config.md。
+version: 1
+jev:
+  enabled: true
+  timeout_sec: 20
+  concurrency: 4
+  preamble: ''
+  is_info_instructions: ''
+  has_ddl_instructions: ''
+  system_prompt: ''
+  extra_prompt: ''
+big:
+  enabled: true
+  timeout_sec: 60
+  concurrency: 2
+  temperature: null
+  system_prompt: ''
+  extra_prompt: ''
+small:
+  enabled: true
+  timeout_sec: 60
+  concurrency: 2
+  temperature: null
+  system_prompt: ''
+  extra_prompt: ''
+bias:
+  stance: strict
+  escalate_on_low_conf: auto
+  fallback_on_error: auto
+  conflict: review
+  confidence_floor: 0.6
+  learn_from_review: true
+  sample_limit: 10
+  shadow_rate: 0.0
+  shadow_layer: jev
+  breaker_failures: 3
+  breaker_cooldown_sec: 60
+  scope_mode: all
+  scope_sources: []

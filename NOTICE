@@ -50,6 +50,17 @@ QQ消息集散（seu_alert）第三方与衍生来源声明
          → src/seu_alert/adapters/web/seu_lectures.py
    说明：仅移植**监控**能力，未移植 reserve/captcha/clock（不预约、不抢票）。
 
+5. ZiChuanLan/freebie-radar
+   许可：MIT（Copyright (c) 2026 ZiChuanLan）
+   来源：https://github.com/ZiChuanLan/freebie-radar
+   借鉴：AI 语义审核的**工程机制**（ADR-035）——不信任模型输出的逐字段强校验、
+         提示词分层（默认口径 + 类别清单 + 审核偏向 + 补充规则 + 纠偏样本）、
+         进程内环形遥测（活动任务 / 最近调用 / 执行流水 / 层聚合）、
+         自适应轮询的审核面板信息架构与设计 token
+         → src/seu_alert/pipeline/{telemetry,review}.py、admin_review.py、review_page.py
+   说明：**独立 Python 实现，未复制其 TypeScript 源码**；业务口径（白嫖福利分类）不适用，
+         本项目沿用 ADR-003/004 的 JEV 主判 + LLM 复核分工。
+
 --------------------------------------------------
 其他第三方依赖（各自保留其许可）：
 

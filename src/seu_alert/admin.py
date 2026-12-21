@@ -16,7 +16,11 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import base64
+import hmac
+import ipaddress
 import os
 import re
 import threading
@@ -30,6 +34,7 @@ from flask import Flask, jsonify, request, send_file
 
 from .config import (
     CATS,
+    ConfigError,
     Settings,
     load_subscriptions,
     load_web_sources,
@@ -38,6 +43,11 @@ from .config import (
 from .deliver.pushplus import DeliverError, PushPlusDeliverer
 from .adapters.web.errors import friendly_error
 from . import settings_io
+from .admin_review import (ReviewAdmin, register_routes as register_review_routes,
+                           same_origin)
+from .review_page import REVIEW_CSS, REVIEW_HTML, REVIEW_JS
+from .ui_theme import (HARMONY_CSS, HARMONY_JS, HARMONY_REVIEW_CSS,
+                       ICON_SPRITE, ORBIT_BACKDROP)
 from .yamlio import atomic_write_yaml
 
 _SECRET_RE = re.compile(r"((?:sk_|token|password|secret|api_key)\S*)\s*[:=]\s*\S+",
@@ -50,12 +60,14 @@ def _mask(text: str) -> str:
 
 # ---------------------------------------------------------------- HTML 页面
 
-_PAGE = """<!doctype html>
+_PAGE_TEMPLATE = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#050b0a">
 <title>QQ消息集散 · 后台管理</title>
+<!----HARMONY_JS---->
 <style>
 :root{
   --bg:#0a1a16; --panel:#0d241f; --panel2:#0f2d26; --card:#103029;
@@ -254,20 +266,58 @@ details.cfg-section summary{cursor:pointer;font-weight:700;font-size:14px;list-s
 details.cfg-section summary::-webkit-details-marker{display:none}
 details.cfg-section summary::before{content:"▸ ";color:var(--accent)}
 details.cfg-section[open] summary::before{content:"▾ "}
+.cfg-section[open]{padding-bottom:16px}
+.cfg-section-toggle{margin-left:auto;display:flex;gap:6px}
+.cfg-section-toggle .btn{padding:3px 9px;font-size:11px}
+.tree-cat-editor{border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px;background:var(--panel2)}
+.tree-cat-editor .cfg-row{align-items:flex-start}
+.tree-cat-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tree-cat-head .cfg-label{min-width:150px}
 .group-card{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--panel2)}
 .group-card summary{cursor:pointer;font-weight:700;font-size:13px;list-style:none}
 .group-card summary::-webkit-details-marker{display:none}
 .group-card summary::before{content:"▸ ";color:var(--accent)}
 .group-card[open] summary::before{content:"▾ "}
 .prior-row{display:grid;grid-template-columns:150px 1fr 34px;gap:8px;align-items:center;margin-bottom:6px}
-.college-row{display:grid;grid-template-columns:80px 1fr 1.4fr 1fr 34px;gap:8px;align-items:center;margin-bottom:6px}
+.college-card{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--panel2)}
+.college-row{display:grid;grid-template-columns:80px 1fr 1.4fr 1fr 34px;gap:8px;align-items:center}
+.college-cats{display:grid;grid-template-columns:150px 1fr;gap:8px;align-items:center;margin-top:10px}
+.college-secondary{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-size:13px;font-weight:600}
+.college-secondary small{width:100%;color:var(--muted);font-size:11px;font-weight:400}
+.college-secondary input{flex:1;min-width:200px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);color:var(--text);font-size:12px}
+.hier-cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;width:100%;min-width:0}
+.hier-cat{border:1px solid var(--border);border-radius:8px;background:var(--panel2);min-width:0}
+.hier-cat>summary{cursor:pointer;padding:5px;list-style:none}
+.hier-cat>summary::-webkit-details-marker{display:none}
+.hier-cat>summary::before{content:"▸ ";color:var(--accent)}
+.hier-cat[open]>summary::before{content:"▾ "}
+.hier-cat>summary .opt{width:100%}
+.hier-children{display:flex;flex-wrap:wrap;gap:6px;padding:5px;border-top:1px dashed var(--border)}
+.hier-child{font-size:12px;min-width:0;overflow-wrap:anywhere}
+.hier-child small{color:var(--muted);font-weight:400}
+.hier-child input:disabled{opacity:.45}
+.secondary-row{grid-template-columns:130px 150px 1fr 34px}
+.secondary-row input{width:100%}
 .rule-row{display:grid;grid-template-columns:110px 80px 60px 100px 1fr 1fr 34px;gap:6px;align-items:center;margin-bottom:6px}
 .rule-row input,.rule-row select,.prior-row input,.college-row input{padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);color:var(--text);font-size:12px;min-width:0}
 .cfg-section h3{font-size:12.5px;color:var(--muted);margin:14px 0 8px;font-weight:700}
 .settings-bar{position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 0 2px;background:linear-gradient(180deg,transparent,var(--bg) 40%);z-index:5}
 .dirty-badge{font-size:11px;color:var(--yellow);margin-right:auto;opacity:0;transition:opacity .2s}
 .dirty-badge.show{opacity:1}
-@media(max-width:760px){.cfg-row{grid-template-columns:1fr;gap:6px}.src-row{grid-template-columns:1fr 70px 90px}}
+@media(max-width:760px){
+  .cfg-row{grid-template-columns:1fr;gap:6px}
+  .src-row{grid-template-columns:1fr 70px 90px}
+  .prior-row{grid-template-columns:1fr 34px}
+  .prior-row>.hier-cats{grid-column:1/-1;grid-row:2}
+  .college-row{grid-template-columns:1fr 34px}
+  .college-row>input{grid-column:1}
+  .college-row>.del{grid-column:2;grid-row:1/5}
+  .college-cats{grid-template-columns:1fr}
+  .hier-cats{grid-template-columns:1fr}
+  .secondary-row{grid-template-columns:1fr 34px}
+  .secondary-row>input{grid-column:1}
+  .secondary-row>.del{grid-column:2;grid-row:1/4}
+}
 .footer{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:7px 18px;background:var(--panel);border-top:1px solid var(--border);
@@ -284,42 +334,78 @@ details.cfg-section[open] summary::before{content:"▾ "}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:99px}
 ::-webkit-scrollbar-track{background:transparent}
+
+/* ── 窄屏：侧栏改为顶部横向导航条（整站外壳，各视图共用）── */
+@media(max-width:900px){
+  .app{flex-direction:column}
+  .drawer{width:100%;height:auto;flex-direction:row;align-items:stretch;border-right:none;border-bottom:1px solid var(--border)}
+  .drawer-header{padding:8px 10px;border-bottom:none;flex-shrink:0}
+  .drawer-header h1{display:none}                      /* 窄屏只留 logo */
+  .drawer-nav{display:flex;align-items:center;gap:2px;flex:1;min-width:0;padding:6px;
+              overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+  .drawer-nav::-webkit-scrollbar{display:none}
+  .drawer-nav .grp{display:none}                       /* 分组标签让位给按钮 */
+  .nav-item{width:auto;margin-bottom:0;white-space:nowrap;padding:7px 10px}
+  .nav-item .badge{display:none}
+  .drawer-footer{border-top:none;border-left:1px solid var(--border);padding:6px;flex-shrink:0}
+  .theme-btn{white-space:nowrap;padding:6px 10px}
+  .header{height:auto;min-height:48px;padding:8px 12px;flex-wrap:wrap;gap:6px 10px}
+  .content{padding:12px}
+  .bento{grid-template-columns:1fr}
+  .span-2,.span-3,.span-6{grid-column:span 1}
+  .table-wrap{overflow-x:auto}
+  .section-title{flex-wrap:wrap}
+  .footer{padding:6px 12px}
+  .settings-bar{flex-wrap:wrap}
+}
+@media(max-width:520px){
+  .drawer-header{display:none}
+  .header .clock{display:none}
+}
+/*--HARMONY_CSS--*/
+/*--REVIEW_CSS--*/
+/*--HARMONY_REVIEW_CSS--*/
 </style>
 </head>
 <body>
+<!----ICON_SPRITE---->
+<!----ORBIT_BACKDROP---->
+<a class="skip-link" href="#mainContent">跳到主要内容</a>
 
 <div class="pulse-glow"></div>
 
 <div class="app">
 
-  <aside class="drawer">
+  <aside class="drawer" aria-label="主导航">
     <div class="drawer-header">
-      <div class="logo">南</div>
-      <h1>QQ消息集散</h1>
+      <div class="logo"><span data-icon="planet" data-icon-size="25"></span></div>
+      <div><h1>QQ消息集散</h1><small>Mission Control</small></div>
     </div>
     <nav class="drawer-nav" id="drawerNav">
       <div class="grp">概览</div>
-      <button class="nav-item active" data-view="dashboard"><span class="ic">📊</span>仪表盘</button>
-      <button class="nav-item" data-view="reminders"><span class="ic">🔔</span>提醒调度<span class="badge" id="badgeUrgent">·</span></button>
-      <button class="nav-item" data-view="stream"><span class="ic">📋</span>最近信息流</button>
+      <button class="nav-item active" data-view="dashboard"><span class="ic" data-icon="dashboard"></span><span>仪表盘</span></button>
+      <button class="nav-item" data-view="reminders"><span class="ic" data-icon="bell"></span><span>提醒调度</span><span class="badge" id="badgeUrgent">·</span></button>
+      <button class="nav-item" data-view="stream"><span class="ic" data-icon="stream"></span><span>最近信息流</span></button>
       <div class="grp">管理</div>
-      <button class="nav-item" data-view="sources"><span class="ic">📡</span>采集源</button>
-      <button class="nav-item" data-view="subscriptions"><span class="ic">👥</span>订阅管理</button>
+      <button class="nav-item" data-view="sources"><span class="ic" data-icon="radar"></span><span>采集源</span></button>
+      <button class="nav-item" data-view="subscriptions"><span class="ic" data-icon="users"></span><span>订阅管理</span></button>
+      <!----REVIEW_NAV---->
       <div class="grp">系统</div>
-      <button class="nav-item" data-view="config"><span class="ic">⚙️</span>配置概览</button>
+      <button class="nav-item" data-view="config"><span class="ic" data-icon="settings"></span><span>配置概览</span></button>
     </nav>
     <div class="drawer-footer">
-      <button class="theme-btn" id="themeToggle">🌓 切换主题</button>
+      <button class="theme-btn" id="themeToggle" type="button"><span class="theme-icon" data-icon="sun"></span><span>切换主题</span></button>
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="mainContent">
     <header class="header">
       <div class="crumb">后台管理 / <b id="crumbNow">仪表盘</b></div>
       <div class="header-right">
         <span class="status-dot"><span class="dot" id="dot"></span><span id="dotTxt">…</span></span>
         <span class="clock" id="clock">--:--:--</span>
-        <button class="btn btn-ghost" id="btnRefresh">🔄 刷新</button>
+        <button class="btn btn-ghost" id="btnRestart" title="按当前配置文件重建后台运行时（采集/分发/提醒），无需退出进程"><span data-icon="restart"></span><span class="btn-label">重启后端</span></button>
+        <button class="btn btn-ghost" id="btnRefresh"><span data-icon="refresh"></span><span class="btn-label">刷新</span></button>
       </div>
     </header>
 
@@ -327,47 +413,70 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 仪表盘 ═══ -->
       <section class="view active" id="view-dashboard">
+        <div class="orbit-hero">
+          <div class="orbit-copy">
+            <span class="eyebrow">SEU Alert · Orbital Intelligence</span>
+            <h2>让每条重要消息，<br><em>准时进入轨道。</em></h2>
+            <p>多源信息正在汇聚。分类、匹配与提醒持续运行，把散落的校园通知送到真正需要它的人手中。</p>
+            <div class="hero-actions">
+              <button class="btn btn-primary" type="button" onclick="goView('review')"><span data-icon="brain"></span>进入 AI 审核</button>
+              <button class="btn btn-ghost" type="button" onclick="goView('stream')"><span data-icon="stream"></span>查看信息流</button>
+            </div>
+            <div class="hero-stats">
+              <div class="hero-stat"><b id="heroPassed">·</b><span>累计入库</span></div>
+              <div class="hero-stat"><b id="heroUrgent">·</b><span>临期事项</span></div>
+              <div class="hero-stat"><b id="heroSources">·</b><span>活跃采集源</span></div>
+            </div>
+          </div>
+          <div class="planet-system" aria-hidden="true">
+            <div class="planet-glow"></div>
+            <div class="planet-ring back"></div>
+            <div class="planet-ring front"></div>
+            <span class="planet-moon one"></span>
+            <span class="planet-moon two"></span>
+          </div>
+        </div>
         <div class="bento">
           <div class="panel span-2">
-            <h3>📥 累计入库</h3>
+            <h3><span data-icon="inbox"></span>累计入库</h3>
             <div class="kpi" id="kpiPassed">·</div>
             <div class="sub">事件 <span id="kpiEvents">·</span> · 丢弃 <span id="kpiDropped">·</span> · fan-in <span id="kpiFanned">·</span></div>
             <div class="bar"><i id="barPassed" style="width:0"></i></div>
             <div class="sub">今日新增（近 30 条内）<b id="kpiToday">·</b></div>
           </div>
           <div class="panel">
-            <h3>⚠️ 临期提醒</h3>
+            <h3><span data-icon="alert"></span>临期提醒</h3>
             <div class="kpi danger" id="kpiUrgent">·</div>
             <div class="sub">未来 7 天待触发 DDL</div>
           </div>
           <div class="panel">
-            <h3>👥 订阅数</h3>
+            <h3><span data-icon="users"></span>订阅数</h3>
             <div class="kpi" id="kpiSubs">·</div>
             <div class="sub">订阅配置条数</div>
           </div>
           <div class="panel">
-            <h3>📤 分发模式</h3>
+            <h3><span data-icon="send"></span>分发模式</h3>
             <div class="kpi yellow" id="kpiMode" style="font-size:20px">·</div>
             <div class="sub">file / pushplus / qq</div>
           </div>
 
           <div class="panel span-2">
-            <h3>📡 采集源健康</h3>
+            <h3><span data-icon="radar"></span>采集源健康</h3>
             <div class="panel-list" id="srcHealth"><div class="mini muted">加载中…</div></div>
           </div>
 
           <div class="panel span-2">
-            <h3>📋 分类分布（近 30 条）</h3>
+            <h3><span data-icon="layers"></span>分类分布（近 30 条）</h3>
             <div class="panel-list" id="catDist"><div class="mini muted">加载中…</div></div>
           </div>
 
           <div class="panel span-2">
-            <h3>⏳ 临期 DDL 轨道</h3>
+            <h3><span data-icon="clock"></span>临期 DDL 轨道</h3>
             <div class="panel-list" id="ddlTrack"><div class="mini muted">加载中…</div></div>
           </div>
 
           <div class="panel span-6">
-            <h3>🆕 最新信息 · <span style="font-weight:400">近 4 条</span></h3>
+            <h3><span data-icon="sparkles"></span>最新信息 · <span style="font-weight:400">近 4 条</span></h3>
             <div class="panel-list" id="latestList"><div class="mini muted">加载中…</div></div>
           </div>
         </div>
@@ -375,7 +484,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 采集源 ═══ -->
       <section class="view" id="view-sources">
-        <div class="section-title">📡 监控源</div>
+        <div class="section-title"><span data-icon="radar"></span>监控源</div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>源</th><th>方式</th><th>状态</th><th>上次扫描</th><th>累计新增</th><th>错误</th><th></th></tr></thead>
@@ -389,7 +498,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 最近信息流 ═══ -->
       <section class="view" id="view-stream">
-        <div class="section-title">📋 最近信息流 <span class="hint">类别：作业 考试 竞赛 科研 交流 讲座 任务 通知</span></div>
+        <div class="section-title"><span data-icon="stream"></span>最近信息流 <span class="hint">类别：作业 考试 竞赛 科研 交流 讲座 任务 通知</span></div>
         <div class="filter-bar" id="filterBar"><button class="fchip active" data-filter="all">全部</button></div>
         <div class="table-wrap">
           <table>
@@ -401,25 +510,25 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 提醒调度 ═══ -->
       <section class="view" id="view-reminders">
-        <div class="section-title">🔔 临期提醒调度 <span class="hint">带 DDL 的通知在截止前多轮提醒，到点即发、不重复发</span></div>
+        <div class="section-title"><span data-icon="bell"></span>临期提醒调度 <span class="hint">带 DDL 的通知在截止前多轮提醒，到点即发、不重复发</span></div>
         <div class="bento">
           <div class="panel span-2">
-            <h3>📅 已排程</h3>
+            <h3><span data-icon="clock"></span>已排程</h3>
             <div class="kpi" id="rScheduled">·</div>
             <div class="sub">reminders 表累计写入</div>
           </div>
           <div class="panel">
-            <h3>📤 已发送</h3>
+            <h3><span data-icon="send"></span>已发送</h3>
             <div class="kpi" id="rSent">·</div>
             <div class="sub">提醒已送达</div>
           </div>
           <div class="panel">
-            <h3>❌ 发送错误</h3>
+            <h3><span data-icon="alert"></span>发送错误</h3>
             <div class="kpi danger" id="rErrors">·</div>
             <div class="sub">分发失败次数</div>
           </div>
           <div class="panel span-3">
-            <h3>🧭 触发机制</h3>
+            <h3><span data-icon="activity"></span>触发机制</h3>
             <div class="rule-list">
               <div class="rule"><span class="r-num">1</span><div><b>截止前 24h</b>：首轮提醒，推送「即将截止」摘要 + 直达链接。</div></div>
               <div class="rule"><span class="r-num">2</span><div><b>截止前 3h</b>：末轮提醒，高优先级强调，仅发一次。</div></div>
@@ -428,7 +537,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
             </div>
           </div>
           <div class="panel span-3">
-            <h3>📅 未来 7 天 DDL 轨道</h3>
+            <h3><span data-icon="clock"></span>未来 7 天 DDL 轨道</h3>
             <div class="panel-list" id="ddlTrackFull"><div class="mini muted">加载中…</div></div>
           </div>
         </div>
@@ -436,7 +545,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 订阅管理 ═══ -->
       <section class="view" id="view-subscriptions">
-        <div class="section-title">👥 订阅管理（群 × 类别） <span class="hint">保存后重启软件生效</span></div>
+        <div class="section-title"><span data-icon="users"></span>订阅管理（群 × 类别） <span class="hint">保存后自动重启后台并生效</span></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>用户</th><th>群</th><th>类别</th><th>免打扰</th><th>粒度</th><th></th></tr></thead>
@@ -444,12 +553,12 @@ details.cfg-section[open] summary::before{content:"▾ "}
           </table>
         </div>
         <div class="panel" style="margin-top:14px">
-          <h3>➕ 添加 / 修改订阅</h3>
+          <h3><span data-icon="plus"></span>添加 / 修改订阅</h3>
           <div class="sub-form">
-            <input id="fQq" placeholder="用户 QQ">
-            <input id="fGroups" placeholder="群名 / 群号，逗号分隔" style="min-width:200px">
-            <input id="fCats" placeholder="类别，逗号分隔（如 讲座,任务）" style="min-width:200px">
-            <select id="fGran"><option value="digest">Digest</option><option value="instant">即时</option></select>
+            <input id="fQq" aria-label="用户 QQ" placeholder="用户 QQ">
+            <input id="fGroups" aria-label="群名或群号，逗号分隔" placeholder="群名 / 群号，逗号分隔" style="min-width:200px">
+            <input id="fCats" aria-label="类别，逗号分隔" placeholder="类别，逗号分隔（如 讲座,任务）" style="min-width:200px">
+            <select id="fGran" aria-label="订阅粒度"><option value="digest">Digest</option><option value="instant">即时</option></select>
             <button class="btn btn-primary" onclick="saveSub()">添加订阅</button>
           </div>
           <div class="sub" style="margin-top:10px">类别可选：作业 考试 竞赛 科研 交流 讲座 任务 通知；群名须与「配置概览」中画像群一致。</div>
@@ -458,19 +567,17 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
       <!-- ═══ 配置概览 ═══ -->
       <section class="view" id="view-config">
-        <div class="section-title">⚙️ 配置 <span class="hint">全量配置；保存后重启后台生效，密钥留空表示保持原值</span></div>
+        <div class="section-title"><span data-icon="settings"></span>配置 <span class="hint">全量配置；保存后自动重启后台并生效，密钥留空表示保持原值</span><span class="cfg-section-toggle"><button type="button" class="btn btn-ghost" onclick="setConfigSections(true)">全部展开</button><button type="button" class="btn btn-ghost" onclick="setConfigSections(false)">全部收起</button></span></div>
         <div id="settingsForm">
 
           <!-- .env 全量字段：按 schema 动态渲染 -->
           <div id="envSections"></div>
 
-          <section class="cfg-section">
-            <h2>📡 采集源 <small>开关控制是否轮询；间隔 60–86400 秒</small></h2>
+          <details class="cfg-section" data-config-section="sources"><summary><span data-icon="radar"></span>采集源 <small>开关控制是否轮询；间隔 60–86400 秒</small></summary>
             <div id="sSources"></div>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>📰 公众号账号 <small>key 用于群标识；group_id 可并入讲座频道</small></h2>
+          <details class="cfg-section" data-config-section="wechat"><summary><span data-icon="file"></span>公众号账号 <small>key 用于群标识；group_id 可并入讲座频道</small></summary>
             <div id="sWechatAccounts"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addWx()">＋ 添加公众号</button>
             <div class="cfg-row" style="margin-top:8px">
@@ -484,20 +591,18 @@ details.cfg-section[open] summary::before{content:"▾ "}
               <div class="cfg-label">扫描间隔<small>秒（60–86400，建议 ≥900）</small></div>
               <div class="ctl"><input id="sWechatInterval" type="number" min="60" max="86400" step="60" style="width:140px"></div>
             </div>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>🏛️ 教务处栏目 <small>id 用于去重键；name 是推送【栏目】前缀</small></h2>
+          <details class="cfg-section" data-config-section="jwc"><summary><span data-icon="file"></span>教务处栏目 <small>id 用于去重键；name 是推送【栏目】前缀</small></summary>
             <div class="cfg-row">
               <div class="cfg-label">Base URL</div>
               <div class="ctl"><input id="sJwcBase" type="text" style="min-width:280px"></div>
             </div>
             <div id="sJwcColumns"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addJwc()">＋ 添加栏目</button>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>🎤 讲座网站栏目 <small>文化素质教育 / 六朝松大师讲堂 等</small></h2>
+          <details class="cfg-section" data-config-section="lecture-site"><summary><span data-icon="bell"></span>讲座网站栏目 <small>文化素质教育 / 六朝松大师讲堂 等</small></summary>
             <div class="cfg-row">
               <div class="cfg-label">频道</div>
               <div class="ctl">
@@ -507,10 +612,9 @@ details.cfg-section[open] summary::before{content:"▾ "}
             </div>
             <div id="sLsColumns"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addLs()">＋ 添加栏目</button>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>🧹 劳动教育过滤 <small>逗号分隔；白名单空 = 不限</small></h2>
+          <details class="cfg-section" data-config-section="labor"><summary><span data-icon="settings"></span>劳动教育过滤 <small>逗号分隔；白名单空 = 不限</small></summary>
             <div class="cfg-row">
               <div class="cfg-label">地点白名单</div>
               <div class="ctl"><input id="sLaborLoc" type="text" style="min-width:300px" placeholder="如 九龙湖,四牌楼"></div>
@@ -519,18 +623,16 @@ details.cfg-section[open] summary::before{content:"▾ "}
               <div class="cfg-label">类别黑名单</div>
               <div class="ctl"><input id="sLaborCat" type="text" style="min-width:300px" placeholder="如 讲座,活动"></div>
             </div>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>📚 人文讲座预约 <small>只监控标题含关键词的讲座，空 = 全部</small></h2>
+          <details class="cfg-section" data-config-section="lectures"><summary><span data-icon="bell"></span>人文讲座预约 <small>只监控标题含关键词的讲座，空 = 全部</small></summary>
             <div class="cfg-row">
               <div class="cfg-label">关键词</div>
               <div class="ctl"><input id="sLectureKeyword" type="text" placeholder="空 = 全部" style="min-width:260px"></div>
             </div>
-          </section>
+          </details>
 
-          <section class="cfg-section">
-            <h2>📤 推送测试 <small>发一条测试消息验证通道</small></h2>
+          <details class="cfg-section" data-config-section="push-test"><summary><span data-icon="send"></span>推送测试 <small>发一条测试消息验证通道</small></summary>
             <div class="cfg-row">
               <div class="cfg-label">测试推送</div>
               <div class="ctl">
@@ -539,32 +641,28 @@ details.cfg-section[open] summary::before{content:"▾ "}
                 <button class="btn btn-primary" onclick="testPush()">发送测试</button>
               </div>
             </div>
-          </section>
+          </details>
 
-          <section class="cfg-section" id="sec-groups">
-            <h2>👥 群画像 <small>groups.yml · 群号 / 类型 / 类别先验 / 角色 / 发送者过滤</small></h2>
+          <details class="cfg-section" id="sec-groups" data-config-section="groups"><summary><span data-icon="users"></span>群画像 <small>groups.yml · 群号 / 类型 / 类别先验 / 角色 / 发送者过滤</small></summary>
             <div id="sGroups"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addGroup()">＋ 添加群</button>
             <h2 style="margin-top:16px">🎭 角色先验 <small>role_prior：角色 → 类别</small></h2>
             <div id="sRolePrior"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addRolePrior()">＋ 添加角色</button>
-          </section>
+          </details>
 
-          <section class="cfg-section" id="sec-colleges">
-            <h2>🏫 学院采集 <small>colleges.yml · 33 个学院列表页</small></h2>
+          <details class="cfg-section" id="sec-colleges" data-config-section="colleges"><summary><span data-icon="radar"></span>学院采集 <small>colleges.yml · 33 个学院列表页</small></summary>
             <div id="sColleges"></div>
             <button class="btn btn-ghost" style="margin-top:8px" onclick="addCollege()">＋ 添加学院</button>
-          </section>
+          </details>
 
-          <section class="cfg-section" id="sec-tree">
-            <h2>🌳 JEV 分类树 <small>tree.yml · 类别定义 / 阈值 / 分支 / 提取字段</small></h2>
+          <details class="cfg-section" id="sec-tree" data-config-section="tree"><summary><span data-icon="layers"></span>JEV 分类树 <small>tree.yml · 类别定义 / 阈值 / 分支 / 提取字段</small></summary>
             <div id="sTree"></div>
-          </section>
+          </details>
 
-          <section class="cfg-section" id="sec-cls">
-            <h2>🧠 规则分类树 <small>classification.yml · 规则 / 覆盖词 / 来源与频道白名单</small></h2>
+          <details class="cfg-section" id="sec-cls" data-config-section="classification"><summary><span data-icon="brain"></span>规则分类树 <small>classification.yml · 规则 / 覆盖词 / 来源与频道白名单</small></summary>
             <div id="sCls"></div>
-          </section>
+          </details>
 
           <div class="settings-bar">
             <span class="dirty-badge" id="dirtyBadge">● 有未保存的修改</span>
@@ -576,11 +674,12 @@ details.cfg-section[open] summary::before{content:"▾ "}
         </div>
       </section>
 
+      <!----REVIEW_VIEW---->
     </div>
 
     <footer class="footer">
       <span>SEU_Alert · 校园信息聚合与强提醒引擎</span>
-      <span class="hash">94f3664b × 07985f25 · AGPL-3.0</span>
+      <span class="hash">HarmonyOS Next · Liquid Glass · AGPL-3.0</span>
     </footer>
   </main>
 </div>
@@ -589,13 +688,15 @@ details.cfg-section[open] summary::before{content:"▾ "}
 
 <script>
 const $=id=>document.getElementById(id);
+const hIcon=window.hIcon||((name,size)=>`<span class="h-icon" style="font-size:${size||16}px">◈</span>`);
 const ZH={homework:"作业",exam:"考试",competition:"竞赛",research:"科研",exchange:"交流",
           lecture:"讲座",task:"任务",notice:"通知",chat:"闲聊"};
 const CATMAP={"作业":"homework","考试":"exam","竞赛":"competition","科研":"research",
               "交流":"exchange","讲座":"lecture","任务":"task","通知":"notice"};
 const CATORDER=["lecture","homework","exam","competition","research","exchange","task","notice"];
 const VIEW_TITLES={dashboard:"仪表盘",reminders:"提醒调度",stream:"最近信息流",
-                   sources:"采集源",subscriptions:"订阅管理",config:"配置概览"};
+                   sources:"采集源",subscriptions:"订阅管理",review:"AI 语义审核",
+                   config:"配置概览"};
 let state={items:[],subs:[],st:null};
 
 function toast(t){
@@ -642,18 +743,45 @@ function isToday(ts){
   return d.getFullYear()===n.getFullYear()&&d.getMonth()===n.getMonth()&&d.getDate()===n.getDate();
 }
 
-/* ═══ 视图切换 ═══ */
+/* ═══ 视图切换（每个视图一个地址：#dashboard / #review …，刷新不丢） ═══ */
+function resolveView(v){
+  const name=String(v||"").replace(/^#?\\/?/,"");
+  return Object.prototype.hasOwnProperty.call(VIEW_TITLES,name)?name:"dashboard";
+}
+function activateView(v,animate=true){
+  const raw=String(v||"").replace(/^#?\\/?/,"");
+  v=resolveView(raw);
+  const apply=()=>{
+    // 地址与视图保持一致：未知/空 hash 归一到 #dashboard，且不新增历史记录
+    if(raw!==v){
+      try{history.replaceState(null,"","#"+v)}catch(e){location.hash=v}
+    }
+    document.querySelectorAll(".nav-item").forEach(n=>{
+      const on=n.dataset.view===v;
+      n.classList.toggle("active",on);
+      if(on)n.setAttribute("aria-current","page");else n.removeAttribute("aria-current");
+    });
+    document.querySelectorAll(".view").forEach(s=>s.classList.remove("active"));
+    const sec=$("view-"+v);
+    if(sec)sec.classList.add("active");
+    $("crumbNow").textContent=VIEW_TITLES[v]||v;
+    if(window.harmonyStagger)window.harmonyStagger(sec);
+    if(v==="config")loadSettings();
+  };
+  if(animate&&window.harmonyTransition)window.harmonyTransition(apply);else apply();
+  return v;
+}
+function goView(v){
+  v=resolveView(v);
+  if(location.hash==="#"+v)activateView(v);
+  else location.hash=v;            // 变化由 hashchange 统一处理，浏览器前进/后退也一致
+}
 $("drawerNav").addEventListener("click",e=>{
   const btn=e.target.closest(".nav-item");
   if(!btn)return;
-  document.querySelectorAll(".nav-item").forEach(n=>n.classList.remove("active"));
-  btn.classList.add("active");
-  const v=btn.dataset.view;
-  document.querySelectorAll(".view").forEach(s=>s.classList.remove("active"));
-  $("view-"+v).classList.add("active");
-  $("crumbNow").textContent=VIEW_TITLES[v];
-  if(v==="config")loadSettings();
+  goView(btn.dataset.view);
 });
+window.addEventListener("hashchange",()=>activateView(location.hash.slice(1)));
 
 /* ═══ 时钟 ═══ */
 setInterval(()=>{
@@ -661,20 +789,14 @@ setInterval(()=>{
   $("clock").textContent=p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds());
 },1000);
 
-/* ═══ 主题 ═══ */
-function applyTheme(t){document.documentElement.dataset.theme=t;
-  try{localStorage.setItem("seu_alert-theme",t)}catch(e){}}
-applyTheme((function(){try{return localStorage.getItem("seu_alert-theme")||"dark"}catch(e){return "dark"}})());
-$("themeToggle").addEventListener("click",()=>{
-  const cur=document.documentElement.dataset.theme;
-  applyTheme(cur==="dark"?"light":"dark");
-});
+/* 主题由 ui_theme.py 在 head 中提前初始化，避免首屏闪烁。 */
 
 /* ═══ 仪表盘渲染 ═══ */
 function renderDashboard(){
   const st=state.st,its=state.items,subs=state.subs;
   const rn=st.runner||{};
   $("kpiPassed").textContent=(rn.passed||0)+"";
+  $("heroPassed").textContent=(rn.passed||0)+"";
   $("kpiEvents").textContent=rn.events||0;
   $("kpiDropped").textContent=rn.dropped||0;
   $("kpiFanned").textContent=rn.fan_in||0;
@@ -684,16 +806,18 @@ function renderDashboard(){
   // 未来 7 天待触发
   const urgent=its.filter(i=>{const h=hoursLeft(i.deadline);return h!=null&&h>0&&h<168;});
   $("kpiUrgent").textContent=urgent.length+"";
+  $("heroUrgent").textContent=urgent.length+"";
   $("badgeUrgent").textContent=urgent.length||"";
   $("kpiSubs").textContent=(subs||[]).length+"";
   $("kpiMode").textContent=st.deliver_mode||"—";
   // 采集源健康
   const srcs=st.sources||[];
+  $("heroSources").textContent=srcs.filter(s=>s.enabled!==false).length+"";
   $("srcHealth").innerHTML=srcs.length?srcs.slice(0,8).map(s=>{
     const pending=!!s.pending_restart;
     const bad=s.last_error||(s.errors>0);
     const txt=pending?"待重启":bad?"异常":"正常";
-    return `<div class="mini"><span class="ic">${s.enabled===false?"⭕":pending?"🕓":bad?"🟡":"✅"}</span>`+
+    return `<div class="mini"><span class="ic">${hIcon(s.enabled===false?"radar":pending?"clock":bad?"alert":"check",14)}</span>`+
       `<span class="name">${esc(s.name)}${s.enabled===false?' <span class="muted">（停用）</span>':""}</span>`+
       `<span class="${pending||bad?"warn":"ok"}">${txt}</span>`+
       `<span class="muted">${s.enabled===false?"—":fmtTs(s.last_scan_at)}</span></div>`;
@@ -711,12 +835,12 @@ function renderDashboard(){
   const dls=its.filter(i=>hoursLeft(i.deadline)!=null&&hoursLeft(i.deadline)>0)
     .sort((a,b)=>dlTime(a.deadline)-dlTime(b.deadline)).slice(0,4);
   $("ddlTrack").innerHTML=dls.length?dls.map(i=>
-    `<div class="mini"><span class="ic">⏰</span><span class="name">${esc(i.title.slice(0,18))}</span>`+
+    `<div class="mini"><span class="ic">${hIcon("clock",14)}</span><span class="name">${esc(i.title.slice(0,18))}</span>`+
     `<span class="dl">${dlLabel(i.deadline)}</span></div>`).join("")
     :'<div class="mini muted">暂无待触发 DDL</div>';
   // 最新信息
   $("latestList").innerHTML=its.slice(0,4).map(i=>
-    `<div class="mini"><span class="tag">${catZH(i.cat)}</span>`+
+    `<div class="mini"><span class="tag">${hIcon("file",11)}${catZH(i.cat)}</span>`+
     `<span class="name">${esc(i.title.slice(0,30))}</span>`+
     `<span class="muted">${esc((i.groups||[]).join("、"))}</span>`+
     `<span class="muted">${dlLabel(i.deadline)}</span></div>`).join("")
@@ -725,7 +849,7 @@ function renderDashboard(){
 
 /* ═══ 采集源视图 ═══ */
 function renderSources(){
-  const st=state.st,srcs=st.sources||[];
+  const st=state.st||{},srcs=st.sources||[];
   $("sourcesBody").innerHTML=srcs.map(s=>{
     const enabled=s.enabled!==false;
     const pending=!!s.pending_restart&&enabled;
@@ -735,7 +859,7 @@ function renderSources(){
       `<td class="mono">${enabled?fmtTs(s.last_scan_at):"—"}</td>`+
       `<td>${s.new||0}</td>`+
       `<td class="${s.last_error?"err-cell":"muted"}">${esc(s.last_error)||"—"}</td>`+
-      `<td><button class="op" onclick="scan('${esc(s.id)}')"${pending?' title="重启后台进程后才会开始轮询"':""}>立即扫描</button></td></tr>`;
+      `<td><button class="op" onclick="scan('${esc(s.id)}')"${pending?' title="点顶栏「重启后端」后开始轮询"':""}>立即扫描</button></td></tr>`;
   }).join("")||'<tr><td colspan="7" class="muted">暂无监控源</td></tr>';
 }
 
@@ -779,7 +903,7 @@ function renderReminders(){
   const dls=its.filter(i=>hoursLeft(i.deadline)!=null&&hoursLeft(i.deadline)>0&&hoursLeft(i.deadline)<168)
     .sort((a,b)=>dlTime(a.deadline)-dlTime(b.deadline));
   $("ddlTrackFull").innerHTML=dls.length?dls.map(i=>
-    `<div class="mini"><span class="ic">⏰</span><span class="name">${esc(i.title.slice(0,26))}</span>`+
+    `<div class="mini"><span class="ic">${hIcon("clock",14)}</span><span class="name">${esc(i.title.slice(0,26))}</span>`+
     `<span class="muted">${esc(String(i.deadline).slice(0,16))}</span>`+
     `<span class="dl">${dlLabel(i.deadline)}</span></div>`).join("")
     :'<div class="mini muted">未来 7 天无待触发 DDL</div>';
@@ -800,10 +924,18 @@ function renderSubs(){
 
 /* ═══ 配置页（全量配置） ═══ */
 let settingsData=null, settingsDirty=false;
-const CATS=["homework","exam","competition","research","exchange","lecture","task","notice","chat"];
-const CATL={homework:"作业",exam:"考试",competition:"竞赛",research:"科研",exchange:"交流",lecture:"讲座",task:"任务",notice:"通知",chat:"闲聊"};
-const KINDS=["course","grade","cadre","class","program","club","other"];
-const KIND_L={course:"课程群",grade:"年级群",cadre:"班干部群",class:"班级群",program:"项目群",club:"社团群",other:"其他"};
+let CATS=["homework","exam","competition","research","exchange","lecture","task","notice","chat"];
+let CATL={homework:"作业",exam:"考试",competition:"竞赛",research:"科研",exchange:"交流",lecture:"讲座",task:"任务",notice:"通知",chat:"闲聊"};
+const DEFAULT_CATS=[...CATS];
+function syncCategoryDirectory(tree){
+  const defs=Array.isArray(tree?.categories)?tree.categories:[];
+  CATS=[...new Set([...DEFAULT_CATS,...defs.map(c=>String(c.cat||"")).filter(Boolean)])];
+  CATL={...CATL};
+  defs.forEach(c=>{if(c.cat)CATL[c.cat]=c.label||c.cat});
+  return CATS;
+}
+const KINDS=["course","grade","cadre","class","program","club","web","other"];
+const KIND_L={course:"课程群",grade:"年级群",cadre:"班干部群",class:"班级群",program:"项目群",club:"社团群",web:"网站频道",other:"其他"};
 const SCOPES=["course","grade","class","school"];
 const SCOPE_L={course:"课程",grade:"年级",class:"班级",school:"全校"};
 const ACTIONS=["submit","signup","attend","know"];
@@ -814,8 +946,94 @@ const FILTER_L={off:"关闭",whitelist:"白名单",blacklist:"黑名单"};
 function catBoxes(attr, selected){
   const sel=Array.isArray(selected)?selected:[];
   return '<div class="ctl">'+CATS.map(c=>
-    `<label class="opt"><input type="checkbox" ${attr} value="${c}" ${sel.includes(c)?"checked":""}> ${CATL[c]}</label>`
+    `<label class="opt"><input type="checkbox" ${attr} value="${esc(c)}" ${sel.includes(c)?"checked":""}> ${esc(CATL[c])}</label>`
   ).join("")+'</div>';
+}
+function secondaryCatalog(catalog){
+  const source=catalog&&typeof catalog==="object"?catalog:{};
+  return Object.fromEntries(CATS.map(cat=>{
+    const rows=Array.isArray(source[cat])?source[cat]:[];
+    return [cat,rows.filter(x=>x&&typeof x==="object").map(x=>({
+      id:String(x.id||""),label:String(x.label||x.id||""),criteria:String(x.criteria||""),
+    }))];
+  }));
+}
+function hierarchicalCatBoxes(attr, selected, catalog){
+  const sel=Array.isArray(selected)?selected.map(String):[];
+  const secondary=secondaryCatalog(catalog);
+  return '<div class="hier-cats">'+CATS.map(cat=>{
+    const open=sel.some(v=>v===cat||v.startsWith(cat+":"));
+    return `<details class="hier-cat" data-hier-cat="${esc(cat)}" ${open?"open":""}>`+
+      `<summary><label class="opt"><input type="checkbox" ${attr} value="${esc(cat)}" data-hier-parent ${sel.includes(cat)?"checked":""}> ${esc(CATL[cat])}</label></summary>`+
+      '<div class="hier-children">'+(secondary[cat].length?secondary[cat].map(c=>{
+        const value=cat+":"+c.id;
+        return `<label class="opt hier-child" title="${esc(c.criteria)}"><input type="checkbox" ${attr} value="${esc(value)}" data-hier-child="${esc(cat)}" data-hier-id="${esc(c.id)}" ${sel.includes(value)?"checked":""}> ${esc(c.label||c.id)}<small>${esc(c.id)}</small></label>`;
+      }).join(""):'<span class="sub">暂无次类别</span>')+'</div></details>';
+  }).join("")+'</div>';
+}
+function collectHierarchical(container){
+  if(!container)return [];
+  const selected=container.querySelectorAll("[data-hier-parent]");
+  const parents=new Set([...selected].filter(e=>e.checked).map(e=>e.value));
+  const values=[];
+  selected.forEach(e=>{if(e.checked)values.push(e.value)});
+  container.querySelectorAll("[data-hier-child]").forEach(e=>{
+    const parent=e.dataset.hierParent;
+    if(e.checked&&parents.has(parent))values.push(e.value);
+  });
+  return values;
+}
+function syncHierarchical(container){
+  if(!container)return;
+  container.querySelectorAll("[data-hier-cat]").forEach(row=>{
+    const parent=row.querySelector("[data-hier-parent]"), children=[...row.querySelectorAll("[data-hier-child]")];
+    if(parent.checked)children.forEach(e=>{e.disabled=false});
+    else{
+      children.forEach(e=>{e.disabled=true});
+      if(children.some(e=>e.checked)){parent.checked=true;children.forEach(e=>{e.disabled=false});row.open=true}
+    }
+  });
+}
+function secondaryRow(row){
+  row=row||{};
+  return `<div class="list-row secondary-row" data-secondary>`+
+    `<input data-secondary-id placeholder="id" value="${esc(row.id||"")}" aria-label="次类别 ID">`+
+    `<input data-secondary-label placeholder="名称" value="${esc(row.label||"")}" aria-label="次类别名称">`+
+    `<input data-secondary-criteria placeholder="判定条件" value="${esc(row.criteria||"")}" aria-label="次类别判定条件">`+
+    '<button type="button" class="del" aria-label="删除次类别" onclick="delRow(this)">×</button></div>';
+}
+function addSecondary(btn){
+  const parent=btn.dataset.parent, rows=btn.closest("[data-secondary-parent]").querySelector("[data-secondary-rows]");
+  if(!CATS.includes(parent)||rows.querySelectorAll("[data-secondary]").length>=16){toast("每个主类别最多 16 个次类别");return}
+  rows.insertAdjacentHTML("beforeend",secondaryRow({}));
+  setDirty(true);
+}
+function validateSecondaryCategories(catalog){
+  for(const cat of CATS){
+    const rows=catalog[cat]||[], seen=new Set();
+    for(const row of rows){
+      const id=String(row.id||"").trim();
+      if(!id)return `${CATL[cat]} 的次类别 ID 不能为空`;
+      if(seen.has(id))return `${CATL[cat]} 下次类别 ID 重复：${id}`;
+      seen.add(id);
+    }
+  }
+  return "";
+}
+function parseSecondaryCats(value){
+  const out={};
+  String(value||"").split(/[,，]/).map(x=>x.trim()).filter(Boolean).forEach(pair=>{
+    const sep=pair.indexOf(":");
+    if(sep<=0||sep===pair.length-1)return;
+    const parent=pair.slice(0,sep).trim(), id=pair.slice(sep+1).trim();
+    if(!CATS.includes(parent))return;
+    (out[parent]=out[parent]||[]).push(id);
+  });
+  return out;
+}
+function secondaryCatsText(value){
+  const source=value&&typeof value==="object"&&!Array.isArray(value)?value:{};
+  return Object.entries(source).flatMap(([parent,ids])=>(Array.isArray(ids)?ids:[]).filter(Boolean).map(id=>parent+":"+id)).join(", ");
 }
 function optList(attr, items, value, labels){
   return `<select ${attr}>`+items.map(x=>
@@ -858,21 +1076,41 @@ function envControl(item, values){
     ` placeholder="${esc(ph)}" autocomplete="off" style="min-width:220px"></div>`;
 }
 
+const CONFIG_SECTION_STORAGE="seu_alert-config-sections-v1";
+function configSectionState(){
+  try{const value=JSON.parse(localStorage.getItem(CONFIG_SECTION_STORAGE)||"{}");return value&&typeof value==="object"&&!Array.isArray(value)?value:{}}
+  catch(e){return {}}
+}
+function rememberConfigSection(key,open){
+  if(!key)return;
+  try{const state=configSectionState();state[key]=!!open;localStorage.setItem(CONFIG_SECTION_STORAGE,JSON.stringify(state))}catch(e){}
+}
+function restoreConfigSections(){
+  const state=configSectionState();
+  document.querySelectorAll("#settingsForm > details.cfg-section, #envSections > details.cfg-section").forEach(el=>{
+    const key=el.dataset.configSection;
+    el.open=state[key]===true;
+    if(el.dataset.configBound!=="1"){
+      el.dataset.configBound="1";
+      el.addEventListener("toggle",()=>rememberConfigSection(key,el.open));
+    }
+  });
+}
 function renderEnv(d){
   const schema=d.env_schema||[], values=d.env||{}, secs=[];
   schema.forEach(i=>{if(!secs.includes(i.section))secs.push(i.section)});
-  let html=secs.map(sec=>'<section class="cfg-section"><h2>'+esc(sec)+'</h2>'+
+  let html=secs.map(sec=>'<details class="cfg-section" data-config-section="env:'+esc(sec)+'"><summary>'+esc(sec)+'</summary>'+
     schema.filter(i=>i.section===sec).map(i=>
       '<div class="cfg-row"><div class="cfg-label">'+esc(i.label)+
       (i.help?`<small>${esc(i.help)}</small>`:"")+'</div>'+envControl(i,values)+'</div>'
-    ).join("")+'</section>').join("");
+    ).join("")+'</details>').join("");
   const extras=d.env_extras||[];
   if(extras.length){
-    html+='<section class="cfg-section"><h2>其他</h2>'+extras.map(e=>
+    html+='<details class="cfg-section" data-config-section="env:其他"><summary>其他</summary>'+extras.map(e=>
       '<div class="cfg-row"><div class="cfg-label">'+esc(e.key)+'</div><div class="ctl">'+
       `<input type="${e.secret?'password':'text'}" data-env-key="${esc(e.key)}" value="${e.secret?'':esc(e.value)}"`+
       ` placeholder="${e.secret?(e.set?'已配置（留空保持原值）':'未配置'):''}" autocomplete="off" style="min-width:260px"></div></div>`
-    ).join("")+'</section>';
+    ).join("")+'</details>';
   }
   $("envSections").innerHTML=html;
 }
@@ -944,7 +1182,7 @@ function groupCard(g){
       `<input data-g-course placeholder="绑定课程（course）" value="${esc(g.course||"")}" style="min-width:160px"></div></div>`+
     '<div class="cfg-row"><div class="cfg-label">预筛词<small>逗号分隔</small></div><div class="ctl">'+
       `<input data-g-prefilter value="${esc(tags(g.prefilter))}" style="min-width:440px"></div></div>`+
-    '<div class="cfg-row"><div class="cfg-label">默认类别</div>'+catBoxes("data-g-cats",g.default_cats)+'</div>'+
+    '<div class="cfg-row"><div class="cfg-label">默认类别<small>主类可全选，展开选择次类</small></div>'+hierarchicalCatBoxes("data-g-cats",g.default_cats,(settingsData?.tree||{}).secondary_categories)+'</div>'+
     '<div class="cfg-row"><div class="cfg-label">角色表<small>user_id → 角色/备注</small></div><div class="ctl" style="display:block">'+
       `<div data-g-roles>${(g.roles||[]).map(groupRoleRow).join("")}</div>`+
       '<button class="btn btn-ghost" onclick="addGroupRole(this)">＋ 角色</button></div></div>'+
@@ -962,8 +1200,8 @@ function groupCard(g){
 }
 
 function priorRow(r){
-  return `<div class="prior-row" data-prior><input data-prior-role placeholder="角色名" value="${esc(r.role||"")}">`+
-    catBoxes("data-prior-cats",r.cats)+'<button class="del" onclick="delRow(this)">×</button></div>';
+  return `<div class="prior-row" data-prior><input data-prior-role placeholder="角色名" value="${esc(r.role||"")}" aria-label="角色名">`+
+    hierarchicalCatBoxes("data-prior-cats",r.cats,(settingsData?.tree||{}).secondary_categories)+'<button class="del" onclick="delRow(this)">×</button></div>';
 }
 
 function renderGroups(d){
@@ -973,12 +1211,17 @@ function renderGroups(d){
 }
 
 function collegeRow(c){
-  return `<div class="college-row" data-college>`+
-    `<input data-college-key placeholder="key" value="${esc(c.key||"")}">`+
-    `<input data-college-name placeholder="学院名" value="${esc(c.name||"")}">`+
-    `<input data-college-list placeholder="列表页 URL" value="${esc(c.list||"")}">`+
-    `<input data-college-pre placeholder="预筛词，逗号" value="${esc(tags(c.prefilter))}">`+
-    `<button class="del" onclick="delRow(this)">×</button></div>`;
+  c=c||{};
+  return `<div class="college-card" data-college>`+
+    '<div class="college-row">'+
+      `<input data-college-key placeholder="key" value="${esc(c.key||"")}" aria-label="学院 key">`+
+      `<input data-college-name placeholder="学院名" value="${esc(c.name||"")}" aria-label="学院名">`+
+      `<input data-college-list placeholder="列表页 URL" value="${esc(c.list||"")}" aria-label="学院列表页 URL">`+
+      `<input data-college-pre placeholder="预筛词，逗号" value="${esc(tags(c.prefilter))}" aria-label="学院预筛词">`+
+      '<button class="del" onclick="delRow(this)">×</button></div>'+
+    '<div class="college-cats"><div class="cfg-label">主类白名单</div>'+catBoxes("data-college-cats",c.categories)+'</div>'+
+    '<label class="college-secondary">次类白名单<small>逗号分隔 parent:id</small>'+
+      `<input data-college-secondary placeholder="homework:problem_set, exam:past_paper" value="${esc(secondaryCatsText(c.secondary_categories))}" aria-label="学院次类白名单，逗号分隔 parent:id"></label></div>`;
 }
 
 function renderColleges(d){
@@ -995,13 +1238,66 @@ function branchRow(b){
     '<div style="text-align:right"><button class="btn btn-ghost" onclick="delBranch(this)">删除分支</button></div></div>';
 }
 
+function treeCategoryEditor(cat, definition, secondary, editableId){
+  const c=definition||{cat,label:CATL[cat]||cat,criteria:""};
+  const label=c.label||CATL[cat]||cat;
+  return `<div class="tree-cat-editor" data-tree-category="${esc(cat)}">`+
+    `<div class="cfg-row" data-tree-cat="${esc(cat)}"><div class="cfg-label">${esc(label)}<small>${esc(cat)}</small></div><div class="ctl">`+
+    `<input data-tree-id value="${esc(cat)}" aria-label="${esc(label)}主类 ID" style="width:150px" ${editableId?"":"readonly"}>`+
+    `<input data-tree-label value="${esc(c.label)}" aria-label="${esc(label)}主类名称" style="width:150px">`+
+    `<input data-tree-criteria value="${esc(c.criteria)}" aria-label="${esc(label)}主类判定条件" style="flex:1;min-width:280px"></div></div>`+
+    `<div class="cfg-row" data-secondary-parent="${esc(cat)}"><div class="cfg-label">${esc(label)}次类别<small>id / 名称 / 判定条件 · 最多 16 个</small></div><div class="ctl" style="display:block">`+
+    `<div data-secondary-rows>${secondary.map(secondaryRow).join("")}</div>`+
+    `<button type="button" class="btn btn-ghost" data-parent="${esc(cat)}" onclick="addSecondary(this)" aria-label="添加${esc(label)}次类别">＋ 添加次类别</button></div></div></div>`;
+}
+function syncAddedCategoryUI(id){
+  document.querySelectorAll(".hier-cats").forEach(host=>{
+    if(host.querySelector(`[data-hier-cat="${CSS.escape(id)}"]`))return;
+    const first=host.querySelector("[data-hier-cat]");
+    if(!first)return;
+    const parent=first.querySelector("[data-hier-parent]");
+    const attr=parent?parent.getAttributeNames().find(a=>a.startsWith("data-")&&!a.startsWith("data-hier")):"";
+    if(!attr)return;
+    const box=document.createElement("details");
+    box.className="hier-cat";box.dataset.hierCat=id;
+    box.innerHTML=`<summary><label class="opt"><input type="checkbox" value="${esc(id)}" data-hier-parent ${attr}> ${esc(CATL[id])}</label></summary><div class="hier-children"><span class="sub">暂无次类别</span></div>`;
+    host.appendChild(box);
+  });
+  document.querySelectorAll("#settingsForm .ctl").forEach(host=>{
+    const sample=host.querySelector("input[type=checkbox][data-college-cats],input[type=checkbox][data-branch-cats],input[type=checkbox][data-source-cats],input[type=checkbox][data-gcat-cats],input[type=checkbox][data-tree-drop]");
+    if(!sample||host.querySelector(`input[value="${CSS.escape(id)}"]`))return;
+    host.insertAdjacentHTML("beforeend",`<label class="opt"><input type="checkbox" value="${esc(id)}" ${sample.getAttributeNames().filter(a=>a.startsWith("data-")).map(a=>`${a}="${esc(sample.getAttribute(a))}"`).join(" ")}> ${esc(CATL[id])}</label>`);
+  });
+  document.querySelectorAll("#sClsRules [data-rule-cat],#sClsPrefix [data-prefix-cat],#sClsFbCat").forEach(sel=>{
+    if(![...sel.options].some(o=>o.value===id))sel.insertAdjacentHTML("beforeend",`<option value="${esc(id)}">${esc(CATL[id])}</option>`);
+  });
+}
+function addPrimaryCategory(){
+  if(CATS.length>=16){toast("主类别最多 16 个（JEV 每次分类限制）");return}
+  const used=new Set(CATS);
+  let n=CATS.length+1, id;
+  do{id="custom_"+n++}while(used.has(id));
+  CATS.push(id); CATL[id]="新类别";
+  syncAddedCategoryUI(id);
+  const host=$("sTreeCategories");
+  host.insertAdjacentHTML("beforeend",treeCategoryEditor(id,{cat:id,label:"新类别",criteria:""},[{id:id+"_general",label:"通用",criteria:""}],true));
+  $("sTreeFields").insertAdjacentHTML("beforeend",
+    `<div class="cfg-row" data-field-row="${esc(id)}"><div class="cfg-label">${esc(CATL[id])}<small>${esc(id)}</small></div><div class="ctl">`+
+    `<input data-field-list value="" style="min-width:460px" placeholder="deadline, place"></div></div>`);
+  setDirty(true);
+  host.lastElementChild.scrollIntoView({block:"nearest",behavior:"smooth"});
+  host.lastElementChild.querySelector("[data-tree-label]").focus({preventScroll:true});
+}
 function renderTree(d){
   const t=d.tree||{}, th=t.thresholds||{}, root=t.root||{}, ex=t.extract||{};
+  const catalog=secondaryCatalog(t.secondary_categories);
+  const definitions=new Map((t.categories||[]).map(c=>[c.cat,c]));
   $("sTree").innerHTML=
-    '<h3>类别定义</h3>'+(t.categories||[]).map(c=>
-      `<div class="cfg-row" data-tree-cat="${c.cat}"><div class="cfg-label">${CATL[c.cat]}<small>${c.cat}</small></div><div class="ctl">`+
-      `<input data-tree-label value="${esc(c.label)}" style="width:150px">`+
-      `<input data-tree-criteria value="${esc(c.criteria)}" style="flex:1;min-width:320px"></div></div>`).join("")+
+    '<div class="rv-row-between"><h3>类别定义</h3><button type="button" class="btn btn-primary" onclick="addPrimaryCategory()" data-testid="add-primary-category">＋ 添加主类别</button></div>'+
+    '<div id="sTreeCategories">'+CATS.map(cat=>{
+      const c=definitions.get(cat)||{cat,label:CATL[cat],criteria:""};
+      return treeCategoryEditor(cat,c,catalog[cat]);
+    }).join("")+'</div>'+
     '<h3>阈值</h3><div class="cfg-row"><div class="cfg-label">is_info 丢弃 / low_conf 差值</div><div class="ctl">'+
       `<input id="sTreeIsInfo" type="number" min="0" max="1" step="0.05" value="${th.is_info_below??0.6}" style="width:100px">`+
       `<input id="sTreeMargin" type="number" min="0" max="1" step="0.05" value="${th.low_conf_margin??0.15}" style="width:100px"></div></div>`+
@@ -1071,6 +1367,7 @@ function renderCls(d){
 
 function addGroup(){
   $("sGroups").insertAdjacentHTML("afterbegin",groupCard({id:"",name:"",kind:"other",scope:"school",filter_mode:"off",default_cats:[],roles:[],prefilter:[]}));
+  syncHierarchical($("sGroups").firstElementChild.querySelector(".hier-cats"));
   setDirty(true);
 }
 function addGroupRole(btn){
@@ -1079,6 +1376,7 @@ function addGroupRole(btn){
 }
 function addRolePrior(){
   $("sRolePrior").insertAdjacentHTML("beforeend",priorRow({role:"",cats:[]}));
+  syncHierarchical($("sRolePrior").lastElementChild.querySelector(".hier-cats"));
   setDirty(true);
 }
 function addCollege(){
@@ -1107,15 +1405,25 @@ function addPrefix(){
 }
 function delGroup(btn){btn.closest("details[data-group]").remove();setDirty(true)}
 function delBranch(btn){btn.closest("div[data-branch]").remove();setDirty(true)}
+function delCollege(btn){btn.closest("div[data-college]").remove();setDirty(true)}
 
+function setConfigSections(open){
+  document.querySelectorAll("#settingsForm > details.cfg-section, #envSections > details.cfg-section").forEach(el=>{
+    el.open=open;
+    rememberConfigSection(el.dataset.configSection,open);
+  });
+}
 function fillSettings(d){
+  syncCategoryDirectory(d.tree);
   settingsData=d;
   renderEnv(d); renderSources(d); renderWechat(d); renderJwc(d); renderLs(d);
   renderGroups(d); renderColleges(d); renderTree(d); renderCls(d);
+  document.querySelectorAll(".hier-cats").forEach(syncHierarchical);
   const l=d.yaml?.labor||{}, lec=d.yaml?.seu_lectures||{};
   $("sLaborLoc").value=(l.location_whitelist||[]).join(",");
   $("sLaborCat").value=(l.category_blacklist||[]).join(",");
   $("sLectureKeyword").value=lec.keyword||"";
+  restoreConfigSections();
   setDirty(false);
 }
 
@@ -1187,7 +1495,7 @@ function collectSettings(){
     course:g.querySelector("[data-g-course]").value.trim(),
     scope:g.querySelector("[data-g-scope]").value,
     prefilter:sp(g.querySelector("[data-g-prefilter]").value),
-    default_cats:[...g.querySelectorAll("[data-g-cats]:checked")].map(e=>e.value),
+    default_cats:collectHierarchical(g.querySelector(".hier-cats")),
     roles:[...g.querySelectorAll("[data-g-role]")].map(r=>({
       user_id:r.querySelector("[data-g-role-id]").value.trim(),
       role:r.querySelector("[data-g-role-name]").value.trim(),
@@ -1203,20 +1511,39 @@ function collectSettings(){
   })).filter(g=>g.id&&g.name);
   const role_prior=[...document.querySelectorAll("#sRolePrior [data-prior]")].map(r=>({
     role:r.querySelector("[data-prior-role]").value.trim(),
-    cats:[...r.querySelectorAll("[data-prior-cats]:checked")].map(e=>e.value),
+    cats:collectHierarchical(r.querySelector(".hier-cats")),
   })).filter(r=>r.role);
-  const colleges=[...document.querySelectorAll("#sColleges [data-college]")].map(r=>({
-    key:r.querySelector("[data-college-key]").value.trim(),
-    name:r.querySelector("[data-college-name]").value.trim(),
-    list:r.querySelector("[data-college-list]").value.trim(),
-    prefilter:sp(r.querySelector("[data-college-pre]").value),
-  })).filter(c=>c.key&&c.name&&c.list);
+  const colleges=[...document.querySelectorAll("#sColleges [data-college]")].map(r=>{
+    const item={
+      key:r.querySelector("[data-college-key]").value.trim(),
+      name:r.querySelector("[data-college-name]").value.trim(),
+      list:r.querySelector("[data-college-list]").value.trim(),
+      prefilter:sp(r.querySelector("[data-college-pre]").value),
+    };
+    const cats=[...r.querySelectorAll("[data-college-cats]:checked")].map(e=>e.value);
+    const secondary=parseSecondaryCats(r.querySelector("[data-college-secondary]").value);
+    if(cats.length)item.categories=cats;
+    if(Object.keys(secondary).length)item.secondary_categories=secondary;
+    return item;
+  }).filter(c=>c.key&&c.name&&c.list);
+  const secondary_categories={};
+  document.querySelectorAll("#sTree [data-secondary-parent]").forEach(row=>{
+    const cat=row.dataset.secondaryParent;
+    const items=[...row.querySelectorAll("[data-secondary]")].map(r=>({
+      id:r.querySelector("[data-secondary-id]").value.trim(),
+      label:r.querySelector("[data-secondary-label]").value.trim(),
+      criteria:r.querySelector("[data-secondary-criteria]").value.trim(),
+    }));
+    if(items.length)secondary_categories[cat]=items;
+  });
   const tree={
-    categories:[...document.querySelectorAll("#sTree [data-tree-cat]")].map(r=>({
-      cat:r.dataset.treeCat,
-      label:r.querySelector("[data-tree-label]").value.trim(),
-      criteria:r.querySelector("[data-tree-criteria]").value.trim(),
-    })),
+    categories:[...document.querySelectorAll("#sTreeCategories [data-tree-category]")].map(row=>{
+      const id=row.querySelector("[data-tree-id]").value.trim();
+      CATL[row.dataset.treeCategory]=row.querySelector("[data-tree-label]").value.trim()||id;
+      return {cat:id,label:row.querySelector("[data-tree-label]").value.trim(),
+              criteria:row.querySelector("[data-tree-criteria]").value.trim()};
+    }),
+    secondary_categories,
     thresholds:{is_info_below:Number($("sTreeIsInfo").value),
                 low_conf_margin:Number($("sTreeMargin").value)},
     cat2_policy:$("sTreePolicy").value.trim(),
@@ -1267,23 +1594,36 @@ function collectSettings(){
 
 async function saveSettings(){
   if(!settingsData)return false;
+  // 没有改动就不写盘：整份 YAML 重写会规范化格式并丢内部注释，误触保存代价很高（ADR-036）
+  if(!settingsDirty){toast("没有需要保存的修改");return false}
   const body=collectSettings();
   if(!body.env.DELIVER_MODE||!body.env.DELIVER_MODE.length){toast("分发方式至少选一个");return false}
+  if(!body.tree.categories.length){toast("至少需要一个主类别");return false}
+  const ids=new Set(body.tree.categories.map(c=>c.cat));
+  if(body.tree.categories.some(c=>!c.cat||!c.label)){toast("主类别 ID 与名称不能为空");return false}
+  if(ids.size!==body.tree.categories.length){toast("主类别 ID 不能重复");return false}
+  if(body.tree.categories.some(c=>!/^[a-z][a-z0-9_]{0,47}$/.test(c.cat))){toast("主类别 ID 须为 2–48 位小写字母、数字或下划线，且以字母开头");return false}
+  const catalog=secondaryCatalog(body.tree.secondary_categories);
+  for(const cat of CATS){
+    if((catalog[cat]||[]).length>16){toast(`${CATL[cat]} 的次类别最多 16 个`);return false}
+  }
+  const invalid=validateSecondaryCategories(catalog);
+  if(invalid){toast(invalid);return false}
   const r=await api("/api/settings",{method:"POST",body:JSON.stringify(body)});
   if(!r.ok){toast("保存失败："+(r.error||""));return false}
-  toast("已保存，重启后台进程后生效");
+  if(r.restarted===false){
+    toast("已保存，但自动重启失败："+(r.restart_error||"未知原因")+"（请点右上角「重启后端」）");
+  }else{
+    toast("已保存并重启后台，新配置已生效");
+  }
   await loadSettings(); refreshAll();
   return true;
 }
 
 async function confirmSettings(){
-  if(await saveSettings()){
-    document.querySelectorAll(".nav-item").forEach(n=>n.classList.remove("active"));
-    document.querySelector('.nav-item[data-view="dashboard"]').classList.add("active");
-    document.querySelectorAll(".view").forEach(s=>s.classList.remove("active"));
-    $("view-dashboard").classList.add("active");
-    $("crumbNow").textContent=VIEW_TITLES.dashboard;
-  }
+  if(settingsDirty && !(await saveSettings())) return;
+  if(!settingsDirty) toast("没有需要保存的修改");
+  goView("dashboard");
 }
 
 function addWx(){
@@ -1304,7 +1644,11 @@ function addLs(){
     '<input data-ls-url placeholder="列表页 URL"><button class="del" onclick="delRow(this)">×</button></div>');
   setDirty(true);
 }
-function delRow(btn){btn.closest(".list-row").remove();setDirty(true)}
+function delRow(btn){
+  const row=btn.closest(".list-row");
+  if(row&&row.matches("[data-college]")){delCollege(btn);return}
+  row?.remove();setDirty(true);
+}
 
 function applyEnvDefaults(){
   const defs=settingsData?.defaults?.env||{};
@@ -1356,8 +1700,14 @@ document.getElementById("settingsForm").addEventListener("input",e=>{
     const out=document.querySelector(`[data-out="${e.target.dataset.envKey}"]`);
     if(out)out.textContent=e.target.value+" 秒";
   }
+  const hier=e.target.closest?.(".hier-cats");
+  if(hier)syncHierarchical(hier);
 });
-document.getElementById("settingsForm").addEventListener("change",()=>setDirty(true));
+document.getElementById("settingsForm").addEventListener("change",e=>{
+  const hier=e.target.closest?.(".hier-cats");
+  if(hier)syncHierarchical(hier);
+  setDirty(true);
+});
 
 /* ═══ 全量刷新 ═══ */
 async function refreshAll(){
@@ -1373,6 +1723,17 @@ async function refreshAll(){
     .forEach(fn=>{try{fn()}catch(e){console.error(fn.name,e)}});
 }
 $("btnRefresh").addEventListener("click",()=>{refreshAll();toast("已刷新")});
+$("btnRestart").addEventListener("click",async()=>{
+  if(!confirm("按当前配置文件重建后台采集与分发？正在进行的扫描会被中断。"))return;
+  toast("正在重启后台…");
+  const r=await api("/api/restart",{method:"POST",body:"{}"});
+  if(r.ok&&r.restarted){
+    toast("后台已重启："+r.classifier+" · "+r.deliver_mode+" · 启用源 "+(r.sources||[]).length+" 个");
+  }else{
+    toast("重启失败："+(r.error||r.restart_error||"未知原因"));
+  }
+  refreshAll();
+});
 
 /* ═══ 操作 ═══ */
 async function scan(id){
@@ -1391,13 +1752,17 @@ async function saveSub(){
     cats:cats,
     digest:$("fGran").value==="digest",
   })});
-  toast(r.ok?"已保存（重启后生效）":"失败："+(r.error||""));
+  toast(r.ok?(r.restarted===false
+      ? ("已保存，但自动重启失败："+(r.restart_error||"未知原因")+"（请点「重启后端」）")
+      : "已保存并重启后台"):("失败："+(r.error||"")));
   refreshAll();
 }
 async function delSub(qq){
   if(!confirm("删除 "+qq+" 的订阅？"))return;
   const r=await api("/api/subs/"+qq,{method:"DELETE"});
-  toast(r.ok?"已删除":"失败："+(r.error||""));
+  toast(r.ok?(r.restarted===false
+      ? ("已删除，但自动重启失败："+(r.restart_error||"未知原因")+"（请点「重启后端」）")
+      : "已删除并重启后台"):("失败："+(r.error||"")));
   refreshAll();
 }
 async function testPush(){
@@ -1410,25 +1775,48 @@ async function testPush(){
 /* ═══ 启动 ═══ */
 refreshAll();
 setInterval(refreshAll,15000);
+activateView(location.hash.slice(1),false); // 直接刷新/收藏夹进入时停在同一视图
 </script>
+<!----REVIEW_JS---->
 </body>
 </html>"""
 
 
+# 把「AI 语义审核」视图（ADR-035）拼进自包含单页：CSS / 侧栏入口 / 视图 / 脚本。
+# 片段单独放在 review_page.py，保持 admin.py 的驾驶舱骨架不被撑大。
+_REVIEW_NAV = ('<button class="nav-item" data-view="review">'
+               '<span class="ic" data-icon="brain"></span><span>AI 语义审核</span></button>')
+_PAGE = (_PAGE_TEMPLATE
+         .replace("<!----HARMONY_JS---->", f"<script>\n{HARMONY_JS}\n</script>")
+         .replace("<!----ICON_SPRITE---->", ICON_SPRITE)
+         .replace("<!----ORBIT_BACKDROP---->", ORBIT_BACKDROP)
+         .replace("/*--HARMONY_CSS--*/", HARMONY_CSS)
+         .replace("/*--REVIEW_CSS--*/", REVIEW_CSS)
+         .replace("/*--HARMONY_REVIEW_CSS--*/", HARMONY_REVIEW_CSS)
+         .replace("<!----REVIEW_NAV---->", _REVIEW_NAV)
+         .replace("<!----REVIEW_VIEW---->",
+                  f'<section class="view" id="view-review">{REVIEW_HTML}</section>')
+         .replace("<!----REVIEW_JS---->", f"<script>\n{REVIEW_JS}\n</script>"))
+
+
 # ---------------------------------------------------------------- 上下文（可注入，便于测试）
 
-class AdminContext:
+class AdminContext(ReviewAdmin):
     """真实运行期上下文：包装 Runtime + 轮询器注册表。
 
     注意：items() 用**独立 SQLite 连接**读取，不与监控 loop 抢事件循环
     （学院源一轮扫描要几分钟，走 loop 会把页面查库堵死）。
+    审核页的取数遵循同一模式（见 admin_review.ReviewAdmin）。
     """
 
-    def __init__(self, runtime, pollers: dict, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, runtime, pollers: dict, loop: asyncio.AbstractEventLoop,
+                 port: int = 8000) -> None:
         self.runtime = runtime
         self.pollers = pollers
         self.loop = loop
+        self.port = port
         self.started_at = time.time()
+        self._restart_lock = threading.Lock()
 
     def status(self) -> dict:
         s = self.runtime.settings
@@ -1534,7 +1922,14 @@ class AdminContext:
             "quiet": ["23:00-07:00"], "instant_min_urg": 2,
             "digest": bool(payload.get("digest", True))}
         atomic_write_yaml(path, data)
-        return {"ok": True}
+        return {"ok": True, **self._restart_soft()}
+
+    def _restart_soft(self) -> dict:
+        """订阅等结构化写入后的软重启：失败不影响已写入的数据，只回报原因。"""
+        try:
+            return {"restarted": True, **self.restart()}
+        except Exception as e:
+            return {"restarted": False, "restart_error": friendly_error(e)}
 
     def delete_sub(self, qq: str) -> dict:
         s = self.runtime.settings
@@ -1552,13 +1947,13 @@ class AdminContext:
                 "quiet": list(old.quiet),
                 "instant_min_urg": old.instant_min_urg, "digest": old.digest}
         atomic_write_yaml(path, data)
-        return {"ok": True}
+        return {"ok": True, **self._restart_soft()}
 
     def scan(self, source_id: str) -> dict:
         p = self.pollers.get(source_id)
         if p is None:
             raise ValueError(
-                f"源 {source_id} 已启用但尚未注册：改完 web-sources.yml 后需重启后台进程。")
+                f"源 {source_id} 已启用但尚未注册：请点顶栏「重启后端」后重试。")
         try:
             fut = asyncio.run_coroutine_threadsafe(p.poll_once(), self.loop)
             return {"ok": True, "new": fut.result(timeout=120)}
@@ -1591,11 +1986,73 @@ class AdminContext:
         return {"ok": True, **view}
 
     def save_settings(self, payload: dict) -> dict:
-        """全量校验后写回 .env / 各 YAML（高级 YAML 先解析再落盘）。"""
+        """全量校验后写回 .env / 各 YAML，然后**自动热重启**后台（ADR-037）。
+
+        重启失败不会回滚已写入的文件（配置本身是合法的），但旧运行时继续工作，
+        返回 restart_error 让界面提示手动处理。
+        """
         from . import settings_schema
         result = settings_schema.save_settings(
             runtime_root() / ".env", self.runtime.settings.config_dir, payload)
-        return {"ok": True, "restart_required": True, **result}
+        try:
+            info = self.restart()
+        except Exception as e:
+            return {"ok": True, "restart_required": True, "restarted": False,
+                    "restart_error": friendly_error(e), **result}
+        return {"ok": True, "restart_required": False, "restarted": True,
+                **result, **info}
+
+    # ------------------------------------------------------------ 热重启（ADR-037）
+
+    def restart(self) -> dict:
+        """按新配置重建运行时（后台侧采集与分发），返回生效摘要。
+
+        串行化：同一时间只允许一次重启，避免两套运行时并存。
+        """
+        if not self._restart_lock.acquire(blocking=False):
+            raise ValueError("正在重启后台，请稍候")
+        try:
+            if self.loop is None or not self.loop.is_running():
+                raise ValueError("当前运行时不支持热重启（缺少监控事件循环），请手动重启进程")
+            fut = asyncio.run_coroutine_threadsafe(self._restart_async(), self.loop)
+            return fut.result(timeout=90)
+        finally:
+            self._restart_lock.release()
+
+    async def _restart_async(self) -> dict:
+        from .config import Settings
+        from .main import build_runtime, shutdown_runtime, start_background, validate_bootstrap
+        # override=True：python-dotenv 默认不覆盖已存在的环境变量，否则读到的还是旧值
+        new_settings = Settings.from_env(override=True)
+        validate_bootstrap(new_settings)          # 先验证，起不来就别动旧的
+        old = self.runtime
+        old_telemetry = getattr(old, "telemetry", None)
+        old_sink = getattr(old_telemetry, "sink", None)
+        new_rt = None
+        try:
+            new_rt = await build_runtime(new_settings, with_server=False,
+                                         telemetry=old_telemetry)
+            await start_background(new_rt)
+        except Exception:
+            try:
+                if new_rt is not None:
+                    await shutdown_runtime(new_rt)
+            finally:
+                # 新运行时启动失败时旧运行时继续服务，恢复它原来的落库 sink。
+                if old_telemetry is not None:
+                    old_telemetry.sink = old_sink
+            raise
+        self.runtime = new_rt
+        self.pollers = new_rt.pollers
+        self.started_at = time.time()
+        await shutdown_runtime(old)              # 新的起来了再收旧，避免空窗
+        sources = [s.id for s in load_web_sources(
+            new_settings.config_dir / "web-sources.yml").sources if s.enabled]
+        print(f"[admin] 已按新配置热重启：分类器={new_settings.classifier} · "
+              f"分发={new_settings.deliver_mode} · 启用源 {len(sources)} 个")
+        return {"restarted": True, "classifier": new_settings.classifier,
+                "deliver_mode": new_settings.deliver_mode,
+                "sources": sources}
 
     def config_view(self) -> dict:
         root = self.runtime.settings.config_dir
@@ -1614,8 +2071,56 @@ class AdminContext:
         return {"ok": True, "files": files}
 
 
-def create_app(ctx: AdminContext) -> Flask:
+def _is_loopback_host(host: str) -> bool:
+    value = str(host or "").strip().lower()
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_admin_binding(host: str, admin_token: str) -> None:
+    """非本机监听必须配置进程级令牌，避免服务器版默认裸奔。"""
+    if not _is_loopback_host(host) and not str(admin_token or "").strip():
+        raise ConfigError(
+            "ADMIN_HOST 为非本机地址时必须设置 ADMIN_TOKEN；"
+            "请使用高强度随机令牌后完整重启后台进程")
+
+
+def _admin_credential_ok(header: str, token: str) -> bool:
+    scheme, _, supplied = str(header or "").partition(" ")
+    if scheme.lower() == "bearer":
+        candidate = supplied
+    elif scheme.lower() == "basic":
+        try:
+            raw = base64.b64decode(supplied, validate=True).decode("utf-8")
+            username, candidate = raw.split(":", 1)
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if username != "admin":
+            return False
+    else:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), token.encode("utf-8"))
+
+
+def create_app(ctx: AdminContext, admin_token: str = "") -> Flask:
     app = Flask(__name__)
+    admin_token = str(admin_token or "").strip()
+
+    @app.before_request
+    def require_admin_token():
+        # identity 只含服务名/版本/端口，供本机启动器识别，保持公开。
+        if not admin_token or request.path == "/api/identity":
+            return None
+        if not _admin_credential_ok(request.headers.get("Authorization", ""), admin_token):
+            response = jsonify({"ok": False, "error": "未授权：需要有效管理令牌"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="SEU_Alert Admin"'
+            return response
+        return None
 
     def guard(fn):
         def wrapper(*a, **kw):
@@ -1630,6 +2135,18 @@ def create_app(ctx: AdminContext) -> Flask:
     @app.get("/")
     def index():
         return _PAGE
+
+    @app.get("/api/identity")
+    def _identity():
+        return {"ok": True, "service": "SEU_Alert", "version": "1",
+                "port": getattr(ctx, "port", 8000)}
+    @app.post("/api/shutdown")
+    def _shutdown():
+        # 仅允许本机后台页面发来的同源请求；启动器与界面均使用同一 Origin。
+        if request.headers.get("Origin", "") != request.host_url.rstrip("/"):
+            return jsonify({"ok": False, "error": "仅允许同源关闭请求"}), 403
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+        return {"ok": True}
 
     @app.get("/api/status")
     @guard
@@ -1676,12 +2193,23 @@ def create_app(ctx: AdminContext) -> Flask:
     @app.post("/api/settings")
     @guard
     def _save_settings():
+        if not same_origin():
+            raise ValueError("跨站请求已被拒绝（Origin 与后台地址不一致）")
         return ctx.save_settings(request.get_json(force=True))
+
+    @app.post("/api/restart")
+    @guard
+    def _restart():
+        if not same_origin():
+            raise ValueError("跨站请求已被拒绝（Origin 与后台地址不一致）")
+        return {"ok": True, **ctx.restart()}
 
     @app.get("/api/config")
     @guard
     def _config():
         return ctx.config_view()
+
+    register_review_routes(app, ctx, guard)     # ADR-035：AI 语义审核接口
 
     return app
 
@@ -1692,6 +2220,7 @@ def main(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True) -
     from .main import build_runtime, spawn_web_pollers
 
     s = Settings.from_env()
+    validate_admin_binding(host, s.admin_token)
     s.ensure_dirs()
 
     loop = asyncio.new_event_loop()
@@ -1704,8 +2233,8 @@ def main(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True) -
     fut = asyncio.run_coroutine_threadsafe(_build(s), loop)
     runtime = fut.result(timeout=60)
 
-    ctx = AdminContext(runtime, runtime.pollers, loop)
-    app = create_app(ctx)
+    ctx = AdminContext(runtime, runtime.pollers, loop, port=port)
+    app = create_app(ctx, admin_token=s.admin_token)
     url = f"http://{host}:{port}"
     print(f"[admin] 后台管理 → {url} （数据目录：{runtime_root()}）")
     auto = open_browser and not os.environ.get("SEU_ALERT_NO_BROWSER")
@@ -1722,18 +2251,17 @@ def main(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True) -
 
 
 async def _build(s: Settings):
-    import asyncio
-
-    from .main import build_runtime, spawn_web_pollers
+    from .main import build_runtime, start_background
 
     runtime = await build_runtime(s, with_server=False)
-    await spawn_web_pollers(runtime)
-    asyncio.create_task(runtime.scheduler.run_forever())   # 临期提醒调度
+    await start_background(runtime)          # web 轮询 + 临期提醒调度（句柄记在 tasks）
     return runtime
 
 
 if __name__ == "__main__":
-    import sys
-
-    # 默认自动开浏览器；管理员权限下 Edge 常拒绝启动，可用 --no-browser 手动打开
-    main(open_browser="--no-browser" not in sys.argv)
+    parser = argparse.ArgumentParser(description="SEU_Alert 后台管理")
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址")
+    parser.add_argument("--port", type=int, default=8000, help="监听端口")
+    args = parser.parse_args()
+    main(host=args.host, port=args.port, open_browser=not args.no_browser)

@@ -202,18 +202,21 @@ class TestSubmissionEndToEnd:
                                        quiet=(), instant_min_urg=1, digest=True)})
             conn = await store_db.connect(settings)
             await store_db.init_schema(conn)
-            runner = Runner(settings, groups_cfg, subs,
-                            FileDeliverer(settings.outbox_dir), conn)
-            intake = SubmissionIntake(
-                extractor=SubmissionExtractor(
-                    big=FakeChat(["高等数学第五章习题册作业，11月15日23:59截止，交学习通"])),
-                on_notice=lambda ev: runner.handle_event(ev), db=conn)
-            sub = await intake.submit(user="100001", course="马原",
-                                      text="那个高数作业 15号截止 记得交学习通")
-            row = await (await conn.execute(
-                "SELECT * FROM submissions WHERE submission_id=?",
-                (sub.submission_id,))).fetchone()
-            return sub, row
+            try:
+                runner = Runner(settings, groups_cfg, subs,
+                                FileDeliverer(settings.outbox_dir), conn)
+                intake = SubmissionIntake(
+                    extractor=SubmissionExtractor(
+                        big=FakeChat(["高等数学第五章习题册作业，11月15日23:59截止，交学习通"])),
+                    on_notice=lambda ev: runner.handle_event(ev), db=conn)
+                sub = await intake.submit(user="100001", course="马原",
+                                          text="那个高数作业 15号截止 记得交学习通")
+                row = await (await conn.execute(
+                    "SELECT * FROM submissions WHERE submission_id=?",
+                    (sub.submission_id,))).fetchone()
+                return sub, row
+            finally:
+                await conn.close()
         sub, row = asyncio.run(scenario())
         assert "big" in sub.chain_used
         assert row is not None and row["extracted_text"].startswith("高等数学")
@@ -232,26 +235,29 @@ class TestVotes:
                                        quiet=(), instant_min_urg=1, digest=True)})
             conn = await store_db.connect(settings)
             await store_db.init_schema(conn)
-            runner = Runner(settings, groups_cfg, subs,
-                            FileDeliverer(settings.outbox_dir), conn)
-            item = ClassifiedEvent(event_id="evt-v", groups=["111"], cat="homework",
-                                   cat2="homework", is_info=0.9, urg=2, action="submit",
-                                   has_ddl=True, raw_text="作业 截止")
-            await queries.insert_item(conn, item)
-            await queries.insert_delivery(conn, "100001", "evt-v", "file", "p", "instant", 2)
-            subs_path = tmp_path / "subscriptions.yml"
-            subs_path.write_text("subscriptions: {}\n", encoding="utf-8")
-            r1 = await handle_private("100001", "/confirm", groups_cfg, subs,
-                                      subs_path, conn)
-            r2 = await handle_private("100002", "/confirm evt-v", groups_cfg, subs,
-                                      subs_path, conn)
-            r3 = await handle_private("100003", "/confirm evt-v", groups_cfg, subs,
-                                      subs_path, conn)
-            r4 = await handle_private("100004", "/report evt-v 时间改成16号了",
-                                      groups_cfg, subs, subs_path, conn)
-            counts = await queries.vote_counts(conn, "evt-v")
-            row = await queries.get_item(conn, "evt-v")
-            return r1, r2, r3, r4, counts, row["verified"]
+            try:
+                runner = Runner(settings, groups_cfg, subs,
+                                FileDeliverer(settings.outbox_dir), conn)
+                item = ClassifiedEvent(event_id="evt-v", groups=["111"], cat="homework",
+                                       cat2="homework", is_info=0.9, urg=2, action="submit",
+                                       has_ddl=True, raw_text="作业 截止")
+                await queries.insert_item(conn, item)
+                await queries.insert_delivery(conn, "100001", "evt-v", "file", "p", "instant", 2)
+                subs_path = tmp_path / "subscriptions.yml"
+                subs_path.write_text("subscriptions: {}\n", encoding="utf-8")
+                r1 = await handle_private("100001", "/confirm", groups_cfg, subs,
+                                          subs_path, conn)
+                r2 = await handle_private("100002", "/confirm evt-v", groups_cfg, subs,
+                                          subs_path, conn)
+                r3 = await handle_private("100003", "/confirm evt-v", groups_cfg, subs,
+                                          subs_path, conn)
+                r4 = await handle_private("100004", "/report evt-v 时间改成16号了",
+                                          groups_cfg, subs, subs_path, conn)
+                counts = await queries.vote_counts(conn, "evt-v")
+                row = await queries.get_item(conn, "evt-v")
+                return r1, r2, r3, r4, counts, row["verified"]
+            finally:
+                await conn.close()
         r1, r2, r3, r4, counts, verified = asyncio.run(scenario())
         assert "已 +1 确认" in r1 and "已 +1 确认" in r2
         assert "已核验" in r3                       # 第 3 人确认 → 标已核验

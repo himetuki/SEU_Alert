@@ -41,7 +41,15 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
     # 表名: [(列名, 列定义), ...]
     "users": [("pushplus_token", "TEXT")],
     "items": [("verified", "INTEGER NOT NULL DEFAULT 0"),
-              ("reminded_json", "TEXT NOT NULL DEFAULT '[]'")],
+              ("reminded_json", "TEXT NOT NULL DEFAULT '[]'"),
+              # ADR-035：人工纠偏锁定 + 模型调用追踪
+              ("review_lock", "INTEGER NOT NULL DEFAULT 0"),
+              ("review_note", "TEXT")],
+    "labels": [("prev_cat", "TEXT")],
+    "model_calls": [("layer", "TEXT NOT NULL DEFAULT ''"),
+                    ("stage", "TEXT NOT NULL DEFAULT ''"),
+                    ("ref", "TEXT"),
+                    ("verdict_json", "TEXT")],
 }
 
 

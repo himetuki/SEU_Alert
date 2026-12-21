@@ -25,10 +25,14 @@
 | G10 | Web 端 Digest 页面 | 未规划，可选 |
 | G11 | 学校网站爬虫的目标站点清单（教务处/学院/图书馆，RSS 有无） | P6，未调研 |
 | G12 | 微信分发具体服务选型（WxPusher / Server酱 / 企微） | P6，未定 |
+| G13 | 后台写接口的鉴权（登录/令牌/CSRF） | **未决**：当前仅监听 127.0.0.1、零登录，审核页写接口另加同源校验；对外开放（0.0.0.0 服务器版）前必须先补鉴权（ADR-035） |
+| G14 | JEV 分类树的真实端点连通与准确率 | **连通已验证（ADR-040）**：完整地址 `/v1/systemone` + `group/decision` 实测 root/branch 调用成功（273ms / 255ms）；**准确率待校准**——用金标准集跑 `--classifier tree` 并调 `tree.yml` 题干与阈值 |
+| G15 | 审核偏向（strict/balanced/recall）的阈值校准 | 默认 `strict`；`recall` 会放宽丢弃并抬高紧急度，需先用金标准集确认误推率可接受 |
+| G16 | 影子抽样的评估面板 | 目前影子结论落 `labels(source=shadow)` 并显示「影子：模型判 X」；按模型 vs 规则的改判率汇总留待后续 |
 
 ## 当前进度
 
-- **设计文档 v0.5 完备**：architecture / classification / config / decisions(ADR-001~022) / acceptance / build-plan / runbook
-- **代码进度**：P0（NapCat+OneBot+冒烟）✅、P1（预筛链/假分类器/匹配/文件分发/bot 命令）✅ 65 测试；**P6 的 web 采集提前落地**（SEU-Monitor + SEUdaily 输出库，ADR-022）
-- **待用户操作**：① NapCat 扫码登录 + 反向 WS 配置（runbook 第 1 节）→ 跑冒烟过 A1 → 跑 main.py 看真实群消息入 outbox；② WSL 里跑一次 SEU-Monitor 真实扫描填充归档（runbook 第 5 节）
-- **下一步**：P2 模型接入（JEV 分类树替换假分类器 + 金标准 harness）
+- **设计文档 v0.5 完备**：architecture / classification / config / decisions(ADR-001~036) / acceptance / build-plan / runbook
+- **代码进度**：P0（NapCat+OneBot+冒烟）✅、P1（预筛链/假分类器/匹配/文件分发/bot 命令）✅；**P6 的 web 采集提前落地**（SEU-Monitor + SEUdaily 输出库，ADR-022）；**AI 语义审核引擎与审核台落地**（ADR-035：统一追踪、JEV 分类树、LLM 语义复核、热配置口径与偏向、历史重审与单条纠偏；ADR-036 修配置页群类型）
+- **待用户操作**：① NapCat 扫码登录 + 反向 WS 配置（runbook 第 1 节）→ 跑冒烟过 A1 → 跑 main.py 看真实群消息入 outbox；② 首次启用 `CLASSIFIER=tree` 前在审核页试算与重审一轮（G14）
+- **下一步**：金标准集校准 JEV 题干与阈值（G14/G15）

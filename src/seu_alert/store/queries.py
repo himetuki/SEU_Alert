@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Optional
@@ -37,12 +38,25 @@ async def load_dedup_pairs(conn: aiosqlite.Connection) -> list[tuple[str, str]]:
 
 
 async def insert_item(conn: aiosqlite.Connection, item: ClassifiedEvent) -> None:
+    """写入或整体更新一条 item。
+
+    用 upsert 而不是 INSERT OR REPLACE：重复写入同一 event 时保留人工纠偏状态
+    （review_lock / review_note，ADR-035）与首次入库时间，其余字段以本次为准。
+    """
     await conn.execute(
-        """INSERT OR REPLACE INTO items
+        """INSERT INTO items
            (event_id, groups_json, cat, cat2, is_info, urg, action, has_ddl,
             course, scope, channel, stage, deadline, deadline_src, low_conf,
             verified, reminded_json, raw_text, model_calls_json, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(event_id) DO UPDATE SET
+            groups_json=excluded.groups_json, cat=excluded.cat, cat2=excluded.cat2,
+            is_info=excluded.is_info, urg=excluded.urg, action=excluded.action,
+            has_ddl=excluded.has_ddl, course=excluded.course, scope=excluded.scope,
+            channel=excluded.channel, stage=excluded.stage, deadline=excluded.deadline,
+            deadline_src=excluded.deadline_src, low_conf=excluded.low_conf,
+            verified=excluded.verified, reminded_json=excluded.reminded_json,
+            raw_text=excluded.raw_text, model_calls_json=excluded.model_calls_json""",
         (item.event_id, json.dumps(item.groups, ensure_ascii=False), item.cat,
          item.cat2, item.is_info, item.urg, item.action, int(item.has_ddl),
          item.course, item.scope, item.channel, item.stage, item.deadline,
@@ -268,3 +282,312 @@ async def latest_delivery_event(conn: aiosqlite.Connection,
         (user_qq,),
     )).fetchone()
     return row["event_id"] if row else None
+
+
+# ---------------- 审核追踪 / 纠偏 / 重审（ADR-035）----------------
+
+_RESP_MAX = 4000
+
+
+async def insert_model_call(conn: aiosqlite.Connection, *, endpoint: str,
+                            model: str = "", layer: str = "", stage: str = "",
+                            state_hash: Optional[str] = None,
+                            questions: Optional[int] = None,
+                            resp_json: Optional[str] = None,
+                            latency_ms: int = 0, trace_id: str = "",
+                            in_tokens: int = 0, out_tokens: int = 0,
+                            ok: bool = True, err: Optional[str] = None,
+                            ref: Optional[str] = None,
+                            verdict_json: Optional[str] = None) -> None:
+    await conn.execute(
+        """INSERT INTO model_calls
+           (endpoint, model, state_hash, questions, resp_json, latency_ms, trace_id,
+            in_tokens, out_tokens, ok, err, created_at, layer, stage, ref, verdict_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (endpoint, model, state_hash, questions,
+         (resp_json or "")[:_RESP_MAX] or None, int(latency_ms), trace_id or "",
+         int(in_tokens or 0), int(out_tokens or 0), int(bool(ok)),
+         (err or "")[:300] or None, int(time.time()), layer, stage, ref,
+         verdict_json),
+    )
+    await conn.commit()
+
+
+def make_call_sink(conn: aiosqlite.Connection):
+    """把审核追踪的调用记录落到 model_calls 表；写库失败只打印，不影响主流程。"""
+    async def _sink(rec) -> None:
+        try:
+            await insert_model_call(
+                conn, endpoint=getattr(rec, "endpoint", ""), model=rec.model,
+                layer=rec.layer, stage=rec.stage, state_hash=rec.state_hash,
+                questions=rec.questions or None,
+                resp_json=json.dumps(rec.resp, ensure_ascii=False)[:_RESP_MAX]
+                if rec.resp else None,
+                latency_ms=rec.latency_ms, trace_id=rec.trace_id,
+                in_tokens=rec.in_tokens, out_tokens=rec.out_tokens, ok=rec.ok,
+                err=rec.err or None, ref=rec.ref or None,
+                verdict_json=json.dumps(rec.verdict, ensure_ascii=False)
+                if rec.verdict else None)
+        except Exception as e:                  # 落库是旁路：绝不让它打断审核
+            print(f"[telemetry] model_calls 写入失败: {e!r}")
+    return _sink
+
+
+async def recent_model_calls(conn: aiosqlite.Connection, limit: int = 40,
+                             layer: Optional[str] = None) -> list[dict]:
+    sql = ("SELECT call_id, endpoint, model, layer, stage, ref, latency_ms, trace_id, "
+           "in_tokens, out_tokens, ok, err, created_at, questions, verdict_json "
+           "FROM model_calls")
+    args: tuple = ()
+    if layer and layer != "all":
+        sql += " WHERE layer=?"
+        args = (layer,)
+    sql += " ORDER BY call_id DESC LIMIT ?"
+    rows = await (await conn.execute(sql, args + (int(limit),))).fetchall()
+    out = []
+    for r in rows:
+        try:
+            verdict = json.loads(r["verdict_json"]) if r["verdict_json"] else None
+        except ValueError:
+            verdict = None
+        out.append({
+            "id": r["call_id"], "layer": r["layer"], "stage": r["stage"],
+            "model": r["model"], "ok": bool(r["ok"]),
+            "latency_ms": r["latency_ms"], "in_tokens": r["in_tokens"] or 0,
+            "out_tokens": r["out_tokens"] or 0, "err": r["err"] or "",
+            "ref": r["ref"] or "", "created_at": r["created_at"],
+            "trace_id": r["trace_id"] or "", "verdict": verdict,
+            "title": (verdict or {}).get("title", ""),
+        })
+    return out
+
+
+async def model_call_counts(conn: aiosqlite.Connection,
+                            since_ts: int) -> dict[str, dict[str, int]]:
+    rows = await (await conn.execute(
+        """SELECT layer, COUNT(*) AS n, SUM(ok) AS ok FROM model_calls
+           WHERE created_at>=? GROUP BY layer""", (since_ts,))).fetchall()
+    return {r["layer"]: {"n": r["n"], "ok": r["ok"] or 0} for r in rows}
+
+
+async def insert_review_label(conn: aiosqlite.Connection, event_id: Optional[str],
+                              source: str, *, cat: Optional[str] = None,
+                              cat2: Optional[str] = None, urg: Optional[int] = None,
+                              note: str = "",
+                              prev_cat: Optional[str] = None) -> None:
+    """带完整字段的标注（复核确认 / 纠偏 / 影子判定），是纠偏样本的来源。"""
+    await conn.execute(
+        """INSERT INTO labels (event_id, source, cat, cat2, urg, note, prev_cat, created_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (event_id, source, cat, cat2, urg, note, prev_cat, int(time.time())),
+    )
+    await conn.commit()
+
+
+async def set_item_review(conn: aiosqlite.Connection, event_id: str, *,
+                          lock: bool = True, note: Optional[str] = None,
+                          cat: Optional[str] = None, cat2: Optional[str] = None,
+                          urg: Optional[int] = None) -> bool:
+    """标记 / 改写一条判定（管理员纠偏）；条目不存在返回 False。"""
+    sets = ["review_lock=?"]
+    args: list = [int(lock)]
+    if note is not None:
+        sets.append("review_note=?")
+        args.append(note)
+    if cat is not None:
+        sets += ["cat=?", "cat2=?", "urg=?"]
+        args += [cat, cat2 or cat, int(urg if urg is not None else 1)]
+    args.append(event_id)
+    cur = await conn.execute(
+        f"UPDATE items SET {', '.join(sets)} WHERE event_id=?", args)
+    await conn.commit()
+    return (cur.rowcount or 0) > 0
+
+
+async def review_samples(conn: aiosqlite.Connection, limit: int) -> list[dict]:
+    """管理员纠偏样本：最近 N 条 review 标注 + 对应原文首行。"""
+    rows = await (await conn.execute(
+        """SELECT l.cat, l.prev_cat, i.raw_text FROM labels l
+           LEFT JOIN items i ON i.event_id = l.event_id
+           WHERE l.source='review' AND l.cat IS NOT NULL
+           ORDER BY l.label_id DESC LIMIT ?""", (int(limit),))).fetchall()
+    out = []
+    for r in rows:
+        title = (r["raw_text"] or "").split("\n", 1)[0].strip()[:80]
+        if not title:
+            continue
+        prev = r["prev_cat"] or ""
+        out.append({"text": title, "cat": r["cat"],
+                    "wrong": prev if prev and prev != r["cat"] else None})
+    return out
+
+
+_ITEM_FILTERS = {
+    "all": "",
+    "low_conf": " AND i.low_conf=1",
+    "locked": " AND i.review_lock=1",
+    "corrected": " AND EXISTS(SELECT 1 FROM labels c WHERE c.event_id=i.event_id "
+                 "AND c.source='review')",
+}
+
+
+async def review_item_rows(conn: aiosqlite.Connection, limit: int = 40,
+                           flt: str = "all", q: str = "") -> tuple[list[dict], int]:
+    """最近判定样本（含影子判定与纠偏状态），返回 (行, 满足条件的总数)。"""
+    where = "WHERE 1=1" + _ITEM_FILTERS.get(flt, "")
+    args: list = []
+    if q:
+        like = f"%{q}%"
+        where += " AND (i.raw_text LIKE ? OR i.cat LIKE ? OR i.groups_json LIKE ?)"
+        args += [like, like, like]
+    total = (await (await conn.execute(
+        f"SELECT COUNT(*) AS n FROM items i {where}", args)).fetchone())["n"]
+    rows = await (await conn.execute(
+        f"""SELECT i.event_id, i.cat, i.cat2, i.urg, i.is_info, i.low_conf,
+                   i.review_lock, i.review_note, i.model_calls_json, i.groups_json,
+                   i.raw_text, i.created_at, i.deadline,
+                   (SELECT s.cat FROM labels s WHERE s.event_id=i.event_id
+                     AND s.source='shadow' ORDER BY s.label_id DESC LIMIT 1) AS shadow_cat,
+                   EXISTS(SELECT 1 FROM labels c WHERE c.event_id=i.event_id
+                     AND c.source='review') AS corrected
+            FROM items i {where}
+            ORDER BY i.created_at DESC LIMIT ?""", args + [int(limit)])).fetchall()
+    out = []
+    for r in rows:
+        out.append({
+            "event_id": r["event_id"], "cat": r["cat"], "cat2": r["cat2"],
+            "urg": r["urg"], "is_info": r["is_info"],
+            "low_conf": bool(r["low_conf"]), "review_lock": bool(r["review_lock"]),
+            "review_note": r["review_note"] or "",
+            "corrected": bool(r["corrected"]),
+            "shadow_cat": r["shadow_cat"],
+            "model_calls": json.loads(r["model_calls_json"] or "[]"),
+            "groups": json.loads(r["groups_json"] or "[]"),
+            "title": (r["raw_text"] or "").split("\n", 1)[0].strip()[:80],
+            "text": (r["raw_text"] or "")[:200],
+            "created_at": r["created_at"], "deadline": r["deadline"],
+        })
+    return out, total
+
+
+async def review_stats(conn: aiosqlite.Connection, since_ts: int) -> dict:
+    async def _one(sql: str, args: tuple = ()) -> dict:
+        return dict(await (await conn.execute(sql, args)).fetchone())
+
+    async def _group(sql: str, args: tuple = ()) -> list:
+        return [dict(r) for r in await (await conn.execute(sql, args)).fetchall()]
+
+    totals = await _one("SELECT COUNT(*) AS items_total, SUM(low_conf) AS low_conf, "
+                        "SUM(low_conf AND review_lock=0) AS low_conf_unlocked, "
+                        "SUM(low_conf AND review_lock=1) AS low_conf_locked, "
+                        "SUM(review_lock) AS locked FROM items")
+    dropped = await _one("SELECT SUM(stage='jev_drop') AS n FROM filtered_log")
+    cats = await _group("SELECT cat, COUNT(*) AS n FROM items GROUP BY cat ORDER BY n DESC")
+    calls = await _group("SELECT layer, COUNT(*) AS n, SUM(ok) AS ok FROM model_calls "
+                         "WHERE created_at>=? GROUP BY layer", (since_ts,))
+    week = await _group(
+        "SELECT stage, COUNT(*) AS n FROM filtered_log WHERE created_at>=? GROUP BY stage",
+        (since_ts,))
+    reviewed = await _one("SELECT COUNT(*) AS n FROM labels WHERE source='review'")
+    return {
+        "items_total": totals["items_total"] or 0,
+        "low_conf": totals["low_conf"] or 0,
+        "low_conf_unlocked": totals["low_conf_unlocked"] or 0,
+        "low_conf_locked": totals["low_conf_locked"] or 0,
+        "locked": totals["locked"] or 0,
+        "corrected": reviewed["n"] or 0,
+        "dropped_jev": dropped["n"] or 0,
+        "by_cat": cats,
+        "filtered_7d": {r["stage"]: r["n"] for r in week},
+        "calls_24h": {r["layer"]: {"n": r["n"], "ok": r["ok"] or 0} for r in calls},
+    }
+
+
+async def review_feedback_counts(conn: aiosqlite.Connection) -> dict[str, int]:
+    """判对（确认无误）与纠偏（模型判错）各多少次——提示词偏好学习的样本来源。"""
+    row = dict(await (await conn.execute(
+        """SELECT SUM(prev_cat IS NULL) AS confirmed,
+                  SUM(prev_cat IS NOT NULL AND prev_cat != cat) AS corrected
+           FROM labels WHERE source='review'""")).fetchone())
+    return {"positive": row["confirmed"] or 0, "negative": row["corrected"] or 0}
+
+
+_RERUN_COLS = ("i.event_id, i.cat, i.cat2, i.urg, i.is_info, i.low_conf, i.action, "
+               "i.has_ddl, i.raw_text, i.groups_json, i.created_at, i.model_calls_json, "
+               "i.course, i.scope, i.channel, i.stage, i.deadline, i.deadline_src, "
+               "i.verified, i.reminded_json, "
+               "e.source, e.group_id, e.group_name, e.sender_id, e.sender_card, "
+               "e.ts, e.at_all")
+
+
+def _rerun_row(r) -> dict:
+    groups = json.loads(r["groups_json"] or "[]")
+    gid = r["group_id"] or (groups[0] if groups else "")
+    return {
+        "event_id": r["event_id"], "cat": r["cat"], "cat2": r["cat2"],
+        "urg": r["urg"], "is_info": r["is_info"], "low_conf": bool(r["low_conf"]),
+        "action": r["action"], "has_ddl": bool(r["has_ddl"]),
+        "raw_text": r["raw_text"], "groups": groups, "created_at": r["created_at"],
+        "model_calls": json.loads(r["model_calls_json"] or "[]"),
+        "course": r["course"], "scope": r["scope"], "channel": r["channel"],
+        "stage": r["stage"], "deadline": r["deadline"], "deadline_src": r["deadline_src"],
+        "verified": r["verified"], "reminded_json": r["reminded_json"],
+        "source": r["source"] or ("web_crawl" if gid.startswith("web-") else "qq_group"),
+        "group_id": gid, "group_name": r["group_name"] or "",
+        "sender_id": r["sender_id"] or "", "sender_card": r["sender_card"] or "",
+        "ts": r["ts"] or 0, "at_all": bool(r["at_all"]),
+    }
+
+
+async def items_for_rerun(conn: aiosqlite.Connection, mode: str,
+                          limit: int) -> list[dict]:
+    """重审候选：已入库且未被管理员锁定；mode=low_conf 只取低置信条目。"""
+    extra = " AND i.low_conf=1" if mode == "low_conf" else ""
+    rows = await (await conn.execute(
+        f"""SELECT {_RERUN_COLS} FROM items i LEFT JOIN events e ON e.event_id=i.event_id
+            WHERE i.review_lock=0{extra}
+            ORDER BY i.created_at DESC LIMIT ?""", (int(limit),))).fetchall()
+    return [_rerun_row(r) for r in rows]
+
+
+async def dropped_events_for_rerun(conn: aiosqlite.Connection,
+                                   limit: int) -> list[dict]:
+    """被模型丢弃、尚未恢复入库的事件（复核误杀用）。"""
+    rows = await (await conn.execute(
+        """SELECT f.filter_id, f.reason AS drop_reason, e.event_id, e.source, e.group_id,
+                  e.group_name, e.sender_id, e.sender_card, e.msg_id, e.text AS raw_text,
+                  e.ts, e.at_all
+           FROM filtered_log f JOIN events e ON e.event_id=f.event_id
+           WHERE f.stage='jev_drop'
+             AND NOT EXISTS(SELECT 1 FROM items i WHERE i.event_id=f.event_id)
+           ORDER BY f.created_at DESC LIMIT ?""", (int(limit),))).fetchall()
+    out = []
+    for r in rows:
+        out.append({
+            "filter_id": r["filter_id"], "drop_reason": r["drop_reason"] or "",
+            "event_id": r["event_id"], "source": r["source"],
+            "group_id": r["group_id"], "group_name": r["group_name"] or "",
+            "sender_id": r["sender_id"] or "", "sender_card": r["sender_card"] or "",
+            "raw_text": r["raw_text"], "groups": [r["group_id"]],
+            "ts": r["ts"] or 0, "at_all": bool(r["at_all"]),
+        })
+    return out
+
+
+async def apply_review(conn: aiosqlite.Connection, event_id: str, *, cat: str,
+                       cat2: str, urg: int, is_info: float, low_conf: bool,
+                       action: str, model_calls: list[str]) -> bool:
+    """重审写回；已锁定的条目不会被覆盖（WHERE review_lock=0）。"""
+    cur = await conn.execute(
+        """UPDATE items SET cat=?, cat2=?, urg=?, is_info=?, low_conf=?, action=?,
+                            model_calls_json=?
+           WHERE event_id=? AND review_lock=0""",
+        (cat, cat2, int(urg), float(is_info), int(bool(low_conf)), action,
+         json.dumps(model_calls, ensure_ascii=False), event_id))
+    await conn.commit()
+    return (cur.rowcount or 0) > 0
+
+
+async def get_event(conn: aiosqlite.Connection, event_id: str) -> Optional[aiosqlite.Row]:
+    return await (await conn.execute(
+        "SELECT * FROM events WHERE event_id=?", (event_id,))).fetchone()

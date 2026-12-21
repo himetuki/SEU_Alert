@@ -15,28 +15,32 @@ graph TB
   S -->|"通过 / 未启用"| B["L1b · 内容去重（同通知多群只判一次）"]
   B --> K["L1c · 关键词预筛（通用词 ∪ 画像词）"]
   K -.->|未命中| X["丢弃并记录"]
-  K -->|命中| L2["L2 · JEV 根调用 · 1 次 6 题<br/>is_info / cat / cat2 / urg / has_ddl / action"]
+  K -->|命中| L2["L2 · JEV 根调用 · 1 次 5 题<br/>is_info / cat / urg / has_ddl / action"]
+  L2 -->|"通过"| S2["L2+ · 次类别判定<br/>仅该主类别的次类集合（≤16）"]
+  S2 --> L3{"L3 · 按 cat 分支（JEV 条件调用）"}
   L2 -.->|"chat 或低于阈值"| X
-  L2 -->|正类| L3{"L3 · 按 cat 分支（JEV 条件调用）"}
   L3 -->|"作业 / 考试"| A1["渠道；画像未绑课程时候选课程 noul"]
   L3 -->|"竞赛"| A2["报名 ddl / 决赛 ddl / 组队"]
   L3 -->|"科研 SRTP"| A3["stage：立项/选题/开题/中期/结题/分数"]
   L3 -->|"讲座 / 任务 / 通知"| A4["形式 · 报名 · 范围 · 填表渠道"]
-  A1 --> E{"has_ddl 且规则未拿到？"}
-  A2 --> E
-  A3 --> E
-  A4 --> E
-  E -->|是| L4["L4 · Chat 小模型：开放集提取<br/>禁思考参数 · 失败回落原文"]
-  E -->|否| C["ClassifiedEvent"]
-  L4 --> C
-  C --> M5["L5 · 订阅匹配：群 × cat/cat2 × 关键词 × 免打扰<br/>即时推送（urg ≥ 阈值）或 Digest"]
+    A1 --> E{"has_ddl 且规则未拿到？"}
+    A2 --> E
+    A3 --> E
+    A4 --> E
+    E -->|是| L4["L4 · Chat 小模型：开放集提取<br/>禁思考参数 · 失败回落原文"]
+    E -->|否| C["ClassifiedEvent"]
+    L4 --> C
+    L2 -.->|"主类/次类低置信"| DEEP["深度复核：大模型 → 小模型<br/>auto 递进，直到结论稳定"]
+    DEEP --> C
+    C --> BRIEF["个人简报：按订阅偏好生成<br/>小模型优先，大模型兜底，失败用模板"]
+    BRIEF --> M5["L5 · 订阅匹配：群 × cat × 关键词 × 免打扰<br/>即时推送（urg ≥ 阈值）或 Digest"]
   classDef rule fill:#6b7280,stroke:#9ca3af,color:#ffffff
   classDef llm fill:#0d9488,stroke:#0f766e,color:#ffffff
   class M,S,D1,B,K,X,E,M5 rule
   class L4 llm
 ```
 
-图例：**蓝 = JEV 判断（按消息计费）· 灰 = 规则与人工配置（免费）· 青 = Chat 小模型（仅按需触发）**。多数消息死在 L0/L1，到达 L4 的是正类里的个位数百分比。
+图例：**蓝 = JEV 判断（按消息计费）· 灰 = 规则与人工配置（免费）· 青 = Chat 小模型（仅按需触发）**。多数消息死在 L0/L1；JEV 低置信时进入大模型→小模型递进深析，分发前再按订阅偏好生成个人简报，模型不可用时均有规则或模板兜底。
 
 ## 各层职责
 
@@ -46,12 +50,34 @@ graph TB
 | L1a 发送者过滤 | 规则（可选，默认 off） | 白/黑名单 → 丢弃或放行 | 免费（有损） |
 | L1b 内容去重 | 规则（内容 hash） | 同内容多群转发 → 一次分类、多群 fan-in | 免费 |
 | L1c 关键词预筛 | 规则（通用词 ∪ 画像词） | 命中才进模型 | 免费 |
-| L2 JEV 根调用 | NeoHorse-Jev-4B `/v1/decision` | 留/不留 + cat1 + cat2 + urg + has_ddl + action | 按消息 |
+| L2 JEV 根调用 | NeoHorse-Jev-4B `/v1/systemone` | 留/不留 + 主类 cat + urg + has_ddl + action | 按消息 |
+| L2+ 次类判定 | JEV / 大模型 / 小模型 | 仅在该主类别的次类集合内选 cat2（≤16） | 按正类 |
 | L3 分支 | JEV 条件调用 | 按 cat 问封闭集字段（stage/channel/format/scope…） | 按正类 |
 | L4 信息提取 | neohorse-1-9b（Chat Completion） | 开放集字段：deadline / exam_time / time+place | 按需（极少） |
-| L5 匹配分发 | 规则（SQLite） | 群 × cat/cat2 × 关键词 × 免打扰 → 即时推 / Digest | 免费 |
+| L2+ 语义复核（ADR-035） | 大模型 / 小模型（Chat Completion） | JEV 低置信时升级复核、JEV 不可用时兜底、影子抽样、历史重审 | 按需（低置信个位数占比） |
+| L5 匹配分发 | 规则（SQLite） | 群 × cat × 关键词 × 免打扰 → 即时推 / Digest | 免费 |
 
 各层细节见 [classification.md](classification.md)，配置 schema 见 [config.md](config.md)。
+
+### 审核闭环（ADR-035）
+
+三条模型工作流（JEV 分类树、大模型、小模型）共用一个**审核追踪层**与一份**热配置口径**：
+
+```mermaid
+graph LR
+  C["ClassifiedEvent 或 丢弃判定"] --> T["统一审核追踪<br/>调用记录 · 耗时 · token · 判定摘要"]
+  T --> DB[("model_calls 表")]
+  T --> UI["后台「AI 语义审核」<br/>实时进度 · 层状态 · 执行流水"]
+  UI -->|"改口径 / 偏向 / 阈值"| CFG[("config/ai-review.yml<br/>tree.yml 阈值")]
+  CFG -.->|"mtime 热重载，下次调用即生效"| L2
+  UI -->|"单条纠偏"| LB[("labels(source=review)<br/>items.review_lock")]
+  LB -.->|"few-shot 注入"| L2P["L2+ 语义复核"]
+  UI -->|"历史重审"| L2P
+```
+
+分工不变（ADR-003/004）：封闭集判断仍由 JEV 主判；LLM 只做**复核**，且对模型输出了做逐字段强校验——
+无效输出保持原判定并标低置信，绝不把无效输出当成通过。管理员的人工纠偏优先级高于一切自动流程，
+重审默认不覆盖已锁定条目。
 
 ## 采集层（入口）
 
@@ -106,7 +132,7 @@ L5 匹配后，带 deadline 的 item 为每个匹配用户生成多轮临期提�
   "event_id": "...",
   "groups": ["123456789", "987654321"],   // 去重后所有来源群；匹配任一命中即推
   "cat": "homework",                       // 9 类之一
-  "cat2": "notice",                        // 次类别，可与 cat 相同 = 无
+  "cat2": "problem_set",                 // 主类 homework 下的次类别（ADR-042）
   "is_info": 0.93,                         // JEV noul 原始值
   "urg": 2,                                // 0-3
   "action": "submit",                      // submit | signup | attend | know
@@ -163,6 +189,20 @@ L5 匹配后，带 deadline 的 item 为每个匹配用户生成多轮临期提�
 ### JEV 的备用位置（选项，不急着上）
 
 小模型判了正类但 `is_info` 边缘时，可用 `/v1/decision` 单问一题 noul 做二级复核——便宜的二审。
+ADR-035 落地的做法是把这一步交给大模型 / 小模型的**语义复核**（见 classification.md），JEV 仍是主判。
+
+### 统一审核追踪与自保（ADR-035）
+
+- **每次模型调用都留痕**：层 / 阶段 / 模型 / 耗时 / token / 成败 / traceId / 关联事件 / 判定摘要，
+  先进进程内环形缓冲（实时面板读这里），再经 Runtime 连接落 `model_calls` 表（配额监控与排障）。
+- **每层自保**：有界并发闸（`ai-review.yml` 的 `concurrency`，可在审核页实时调）→ 429 / 5xx 指数退避
+  （最多重试 2 次；已发出的超时请求按内容 hash 幂等，不无条件重发）→ 连续失败达阈值自动熔断一段冷却期，
+  期间直接走降级链。管理员可在审核页手动暂停某一层或复位熔断。
+- **降级链**（`bias.fallback_on_error` / `bias.escalate_on_low_conf`）：JEV 不可用 → 小模型兜底 → 大模型兜底 →
+  规则分类器；JEV 低置信 → 按配置升级到小模型或大模型复核。任何一层失败都不会让消息静默丢失：
+  最差情况是按规则分类入库并标低置信进人工复核。
+- **端点安全**：请求发出前校验模型端点，仅允许 http/https，拒绝 localhost / 环回 / 私有 / 保留地址；
+  本地或局域网模型需显式 `ALLOW_PRIVATE_MODEL_ENDPOINTS=1`。
 
 ## 部署
 

@@ -107,6 +107,18 @@ set PIP_CACHE_DIR=%CD%\.pipcache
 - 层顺序 `SUBMIT_EXTRACT_CHAIN`（默认 `vision,big,small`）：OCR 专用协议（`OCR_PROVIDER=http|xunfei`，如讯飞）→ 视觉模型（`VISION_*`，Chat Completion 看图）→ 大模型（`BIG_*`，可选层）→ 小模型（`SMALL_*`，备用层；neohorse-1-9b 已强制禁思考参数）
 - **JEV 分类树只管分类**（P2 接入）；投稿提取只负责"图→文、口语→规范文本"
 - 每次投稿在 `submissions` 表留档（提取链、结果、low_conf）；分类后 course/deadline 等 hints 合并进 item
+
+### AI 审核监控排障
+
+配置页的每个区块均可独立折叠，首次访问默认全部收起；展开/收起状态保存在当前浏览器的
+`localStorage` 中，刷新网页、重启后台或关闭服务后仍会恢复。需要清理时清除该站点数据即可。
+「全部展开 / 全部收起」也会更新并记住所有区块状态。
+
+- 「AI 语义审核」活动任务期间每 400ms 刷新，空闲 4s；左下显示最后更新时间。
+- 健康区出现黄色或红色提示时，先看「原因」和「如何修复」，可用「定位到该层」或「打开模型配置」直接处理。
+- 「部分失败」会说明失败/成功条数、是否仅预览，并保留首条具体错误；「无待审条目」与「已取消」也会解释为什么没有正常完成。
+- 样本纠偏在点击行内展开；主类切换只联动该行次类，取消或提交不会跳到页面底部。
+
 - 前端接入后：公众号消息/私聊转发 → 调 `SubmissionIntake.submit()`（同一入口，HTTP 封装后续加）
 
 ## 7. 分发出口与临期提醒（ADR-023）
@@ -152,12 +164,25 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File win/build_portable.ps1
 `dist/seu_alert-portable-win.zip` 供分发。数据/配置在 **exe 同级目录**
 （`data/`、`.env`、`logs/`），不写 %APPDATA%、不写系统目录——整个文件夹拷走即用。
 
+**签名**：本地构建默认对 EXE、`启动.ps1` 与 `安装证书.ps1` 做 Authenticode 签名并验证。
+证书存于当前用户证书存储，不导出私钥。首次构建前运行
+`powershell -ExecutionPolicy Bypass -File win\sign_portable.ps1 -CreateCertificate`。
+接收者按 `使用说明.md` 安装随包证书；自签名只能显示发布者与验证完整性，**不能保证
+SmartScreen 放行**，正式对外分发建议换商业证书和时间戳。CI 未配置证书时显式 `-SkipSigning`。
+
 注意：`src/seu_alert/store/schema.sql` 是非 .py 数据文件，构建脚本已用 `--add-data`
 （绝对路径，PyInstaller 会把相对路径解析到 spec 目录）打入；以后新增非 .py 资源
 要同步改 `win/build_portable.ps1`。后台管理入口：`python -m seu_alert.admin`
 或便携版 exe；主管道（含 QQ 内部通道）仍是 `python -m seu_alert.main`。
 
-## 12. 打包 Linux 服务器版（ADR-028）
+## 12. 配置页操作
+
+- 配置页所有区块首次访问默认折叠，可用「全部展开 / 全部收起」批量切换。
+- 每个区块的折叠状态保存在当前浏览器本地，刷新网页、关闭或重启后台后都会恢复；清除站点数据可重置。
+- 「JEV 分类树」中可「＋ 添加主类别」，并为其配置次类别、分支和提取字段。总数最多 16 类，主类 ID 保存后只读，避免破坏历史引用。
+- 新增主类会自动加入群画像、角色先验、学院白名单、规则分类与订阅的候选项；保存后自动热重启并同步模型提示词。
+
+## 13. 打包 Linux 服务器版（ADR-028）
 
 Linux 构建源码在 [linux/](../linux/)（WSL / Linux 上执行）：
 

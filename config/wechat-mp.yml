@@ -3,12 +3,8 @@
 # extract_layer: big=大模型（可选层）| small=小模型（备用层，禁思考参数已强制）
 
 accounts:
-  - key: wzjy                          # 群 = web-lecture（并入人文讲座频道）
-    name: 东南大学文化素质教育中心
-    group_id: web-lecture              # 公众号里识别出的讲座进入「人文讲座」频道
-    # 可继续加：
-    # - key: jwc
-    #   name: 东南大学教务处
-
-extract_layer: small  # big | small；模型未配置时自动降级为原文入库（low_conf）
-interval: 1800  # 秒；搜狗有风控，别低于 900
+- key: wzjy
+  name: 东南大学文化素质教育中心
+  group_id: web-lecture
+extract_layer: small
+interval: 1800

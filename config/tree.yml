@@ -1,57 +1,226 @@
-# 分类树（tree.yml）——JEV 分类配置，与本地规则树 config/classification.yml 相互独立。
-# 9 类定义与完整题干见 docs/classification.md；P4 用金标准集校准题干与阈值。
-
-# JEV 类别定义（choice 选项的 criteria 直接来自这里）
 categories:
-  homework:    {label: 作业,     criteria: "课程作业、实验、报告、习题提交；有提交物且归属课程"}
-  exam:        {label: 考试,     criteria: "考试安排、补考、缓考、考场考点、成绩绩点"}
-  competition: {label: 竞赛,     criteria: "学科竞赛、创业大赛、招新选拔；有评选/排名性质"}
-  research:    {label: 科研,     criteria: "SRTP/大创/国省创等项目流程：立项、开题、中期、结题"}
-  exchange:    {label: 国际交流, criteria: "国际交流、访学、交换、国际会议、涉外奖学金"}
-  lecture:     {label: 讲座活动, criteria: "参加型活动：讲座、宣讲、报告会、演出、运动会"}
-  task:        {label: 事务任务, criteria: "信息收集、填表、接龙、截图上报、报名、评审材料"}
-  notice:      {label: 通知,     criteria: "公示、名单、获奖结果、安排、停水停电、放假、调课"}
-  chat:        {label: 闲聊,     criteria: "寒暄、灌水、表情包、与校园信息无关"}
-
-cat2_policy: "与 cat 相同 = 无次类别；跨界消息（如竞赛宣讲会）填第二类别"
-
+  homework:
+    label: 作业
+    criteria: 课程作业、实验、报告、习题提交；有提交物且归属课程
+  exam:
+    label: 考试
+    criteria: 考试安排、补考、缓考、考场考点
+  competition:
+    label: 竞赛通知
+    criteria: 学科竞赛、创业大赛、招新选拔；有评选/排名性质
+  research:
+    label: 科研
+    criteria: SRTP/大创/国省创等项目流程：立项、开题、中期、结题、国省创答辩
+  exchange:
+    label: 国际交流
+    criteria: 国际交流、访学、交换、国际会议、涉外奖学金
+  lecture:
+    label: 讲座活动
+    criteria: 参加型活动：讲座、宣讲、报告会、演出、运动会
+  task:
+    label: 事务任务
+    criteria: 信息收集、填表、接龙、截图上报、报名、评审材料
+  notice:
+    label: 通知
+    criteria: 公示、名单、获奖结果、安排、停水停电、放假、调课
+  chat:
+    label: 闲聊
+    criteria: 寒暄、灌水、表情包、提问、闲谈、与校园信息无关
+cat2_policy: 先选主类别，再仅在该主类别的次类别中选一个；无次类时取默认次类
 thresholds:
-  is_info_below: 0.6                   # 低于则丢弃
-  low_conf_margin: 0.15                # 前两名概率差小于此值 → low_conf 进复核
-
-root:                                  # L2 · JEV 根调用
+  is_info_below: 0.6
+  low_conf_margin: 0.15
+root:
   call: jev
-  questions: [is_info, cat, cat2, urg, has_ddl, action]
-  drop_if: { is_info_below: 0.6, cat_in: [chat] }
-  state_max_chars: 1500                # 自行截断，防上游 422
-
-branches:                              # L3 · 按 cat 条件触发（先实现 homework/exam）
-  - when: { cat: [homework, exam] }
-    questions: [channel, exam_type]    # exam_type 仅 exam；画像已绑课程则无 course_noul
-    course_noul_when: "画像未绑定课程"
-  - when: { cat: [competition] }
-    questions: [reg_ddl, final_ddl, team]
-  - when: { cat: [research] }
-    questions: [stage]                 # 立项/选题/开题/中期/结题/分数
-  - when: { cat: [exchange] }
-    questions: [program_type, eligibility]
-  - when: { cat: [lecture] }
-    questions: [format, signup]
-  - when: { cat: [task] }
-    questions: [form_channel, scope]
-  - when: { cat: [notice] }
-    questions: [scope]
-
-extract:                               # L4 · Chat 小模型，按需触发
-  trigger: "该字段规则未拿到 ∧ has_ddl(或类别需要) ∧ len<=1500"
-  call: chat                           # neohorse-1-9b，禁思考参数（ADR-017）
+  questions:
+  - is_info
+  - cat
+  - urg
+  - has_ddl
+  - action
+  drop_if:
+    is_info_below: 0.6
+    cat_in:
+    - chat
+  state_max_chars: 1500
+branches:
+- when:
+    cat:
+    - homework
+    - exam
+  questions:
+  - channel
+  - exam_type
+- when:
+    cat:
+    - competition
+  questions:
+  - reg_ddl
+  - final_ddl
+  - team
+- when:
+    cat:
+    - research
+  questions:
+  - stage
+- when:
+    cat:
+    - exchange
+  questions:
+  - program_type
+  - eligibility
+- when:
+    cat:
+    - lecture
+  questions:
+  - format
+  - signup
+- when:
+    cat:
+    - task
+  questions:
+  - form_channel
+  - scope
+- when:
+    cat:
+    - notice
+  questions:
+  - scope
+extract:
+  trigger: 该字段规则未拿到 ∧ has_ddl(或类别需要) ∧ len<=1500
+  call: chat
   fields:
-    homework: [deadline]
-    exam: [exam_time]
-    competition: [deadlines(reg, final)]
-    research: [deadline]
-    exchange: [deadline]
-    lecture: [time, place]
-    task: [deadline]
+    homework:
+    - deadline
+    exam:
+    - exam_time
+    competition:
+    - deadlines(reg
+    - final)
+    research:
+    - deadline
+    exchange:
+    - deadline
+    lecture:
+    - time
+    - place
+    task:
+    - deadline
     notice: []
-  fallback: "重试1次 → 规则结果 → 见原文 + low_conf 进复核队列"
+    chat: []
+  fallback: 重试1次 → 规则结果 → 见原文 + low_conf 进复核队列
+secondary_categories:
+  homework:
+  - id: problem_set
+    label: 习题作业
+    criteria: 习题册、课后习题与在线练习
+  - id: lab_report
+    label: 实验报告
+    criteria: 课程实验、实验数据与报告提交
+  - id: course_paper
+    label: 课程论文
+    criteria: 课程论文、调研报告与课程设计
+  - id: team_work
+    label: 大作业
+    criteria: 小组作业、大作业、微电影作业、调研作业
+  exam:
+  - id: midterm
+    label: 期中考试
+    criteria: 期中考试安排、范围与考场
+  - id: final
+    label: 期末考试
+    criteria: 期末考试安排、范围与考场
+  - id: makeup
+    label: 补考缓考
+    criteria: 补考、缓考与重修考试
+  - id: cet
+    label: 四六级考试
+    criteria: 大学英语四六级等等级考试
+  competition:
+  - id: registration
+    label: 竞赛报名
+    criteria: 竞赛发布、报名与组队
+  - id: preliminary
+    label: 初赛复赛
+    criteria: 竞赛初赛、复赛与选拔
+  - id: finals
+    label: 决赛答辩
+    criteria: 竞赛决赛、路演与答辩
+  - id: results
+    label: 竞赛结果
+    criteria: 竞赛获奖、排名与结果公示
+  research:
+  - id: project_apply
+    label: 立项申报
+    criteria: SRTP、大创等项目立项与选题
+  - id: project_midterm
+    label: 中期检查
+    criteria: 项目中期进展与检查
+  - id: project_closing
+    label: 结题验收
+    criteria: 项目结题、答辩与成果验收
+  - id: funding
+    label: 经费报销
+    criteria: 科研经费、报销与材料提交
+  - id: higher_apply
+    label: 国省创答辩
+    criteria: 省创、国创等国省级报名与答辩
+  exchange:
+  - id: exchange_program
+    label: 交换访学
+    criteria: 校际交换、访学与联合培养
+  - id: international_conference
+    label: 国际会议
+    criteria: 国际会议投稿、参会与日程
+  - id: scholarship
+    label: 涉外奖学金
+    criteria: 国际交流与海外学习奖学金
+  - id: overseas_study
+    label: 留学项目
+    criteria: 留学宣讲、申请与行前准备
+  lecture:
+  - id: scores_lecture
+    label: 素质讲座
+    criteria: 来自东南大学文化素质教育中心(如公众号)：文化素质教育讲座、讲座预热、讲座活动预告、人文讲座
+  - id: club_event
+    label: 社团活动
+    criteria: 社团招新、演出与文体活动
+  - id: sports_event
+    label: 体育赛事
+    criteria: 运动会、赛事观摩与集合
+  - id: volunteer
+    label: 志愿活动
+    criteria: 志愿服务、献血与公益活动
+  task:
+  - id: form_fill
+    label: 填表收集
+    criteria: 信息收集、问卷、接龙与截图上报
+  - id: meeting_checkin
+    label: 会议签到
+    criteria: 班会、团课与会议签到
+  - id: material_submit
+    label: 材料提交
+    criteria: 报名表、申请材料与评审材料提交
+  - id: course_selection
+    label: 选课退课
+    criteria: 选课、退课与课程调整
+  notice:
+  - id: schedule_notice
+    label: 日程通知
+    criteria: 放假、调课、值班与场馆安排
+  - id: utilities_notice
+    label: 后勤通知
+    criteria: 停水、停电、维修与校园保障
+  - id: publicity
+    label: 公示名单
+    criteria: 公示、名单、获奖与评审结果
+  chat:
+  - id: casual_chat
+    label: 日常闲聊
+    criteria: 寒暄、聊天与表情
+  - id: off_topic
+    label: 无关内容
+    criteria: 广告、灌水与无关转发
+  - id: question
+    label: 疑问提问
+    criteria: 关于学校事务、活动的提问行为

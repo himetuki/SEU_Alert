@@ -3,346 +3,1424 @@
 # 字段口径见 docs/config.md；新群 onboarding：自动猜测 + 人确认（P3）。
 
 groups:
-  "123456789":                        # ← 换成真实群号（P0 冒烟后从日志里拿）
-    name: 马原群
-    kind: course                      # course | grade | cadre | class | program | club | other
-    course: 马原
-    scope: course                     # course | grade | class | school
-    prefilter: [作业, DDL, 截止, 考试, 范围, 提交, 大作业]
-    default_cats: [homework, exam]
-    roles: {}                         # user_id → 角色，如 "10001": { role: 课程老师, note: 王老师 }
-    sender_filter:
-      mode: "off"                    # off | whitelist | blacklist；默认 off（ADR-007）
-      whitelist: []
-      blacklist: []
-      roles: { allow: [], deny: [] }
-      dry_run: false
-      log_filtered: true
-
-  "987654321":
-    name: 2024级年级群
-    kind: grade
-    scope: grade
-    prefilter: [竞赛, 报名, 收集, 填写, 活动, 大会, 通知]
-    default_cats: [competition, task, lecture, notice]
-    roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-
-  "web-jwc":                          # 教务处（ADR-029 直采 + SEUdaily jwc 站 + 可选 SEU-Monitor 归档，内容去重自动合并）
+  web-jwc:
     name: 教务处（jwc.seu.edu.cn）
     kind: web
     scope: school
-    prefilter: [通知, 报名, 申请, 截止, 公示, 选拔, 考试, 讲座, 竞赛, 选课, 成绩, 毕业, 答辩, 补考]
-    default_cats: [notice, exam, lecture, competition, task, exchange]
+    prefilter:
+    - 通知
+    - 报名
+    - 申请
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 选课
+    - 成绩
+    - 毕业
+    - 答辩
+    - 补考
+    default_cats:
+    - exam
+    - competition
+    - exchange
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-
-  "web-cse":                          # 计软智学院（SEUdaily cse 站）
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-cse:
     name: 计软智学院（cse.seu.edu.cn）
     kind: web
     scope: school
-    prefilter: [通知, 公示, 报名, 截止, 答辩, 免试, 招聘, 讲座, 竞赛, 科研, 转专业]
-    default_cats: [notice, task, lecture, competition, research]
+    prefilter:
+    - 通知
+    - 公示
+    - 报名
+    - 截止
+    - 答辩
+    - 免试
+    - 招聘
+    - 讲座
+    - 竞赛
+    - 科研
+    - 转专业
+    default_cats:
+    - competition
+    - research
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-
-# 角色 → 类别先验（用于 state 上下文、L3 分支先验、默认 urg；不替代 JEV 内容判断）
-  "web-smjgs":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-smjgs:
     name: 东南大学—蒙纳士大学国际学院（苏州）
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-srjgs":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-srjgs:
     name: 东南大学雷恩研究生学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-tc":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-tc:
     name: 交通学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-ai":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-ai:
     name: 人工智能学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-rwxy":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-rwxy:
     name: 人文学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-ins":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-ins:
     name: 仪器科学与工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-tyx":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-tyx:
     name: 体育系
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-radio":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-radio:
     name: 信息科学与工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-sph":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-sph:
     name: 公共卫生学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-med":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-med:
     name: 医学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-wjx":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-wjx:
     name: 吴健雄学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-gjzygcs":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-gjzygcs:
     name: 国家卓越工程师学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-civil":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-civil:
     name: 土木工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-sfl":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-sfl:
     name: 外国语学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-arch":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-arch:
     name: 建筑学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-xsxy":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-xsxy:
     name: 新生学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-me":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-me:
     name: 机械工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-smse":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-smse:
     name: 材料科学与工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-law":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-law:
     name: 法学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-cis":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-cis:
     name: 海外教育学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-physics":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-physics:
     name: 物理学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-ils":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-ils:
     name: 生命科学与技术学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-electronic":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-electronic:
     name: 电子科学与工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-ee":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-ee:
     name: 电气工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-em":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-em:
     name: 经济管理学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-stat":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-stat:
     name: 统计与数据科学学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-cyber":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-cyber:
     name: 网络空间安全学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-automation":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-automation:
     name: 自动化学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-arts":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-arts:
     name: 艺术学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-cs":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-cs:
     name: 计算机科学与工程学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-cose":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-cose:
     name: 软件学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-ic":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-ic:
     name: 集成电路学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-marxism":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-marxism:
     name: 马克思主义学院
     kind: web
     scope: school
-    prefilter: [通知,公告,报名,截止,公示,选拔,考试,讲座,竞赛,提交,答辩,免试,成绩,调课,选课,招聘,科研]
-    default_cats: [notice, task, lecture, competition, exam]
+    prefilter:
+    - 通知
+    - 公告
+    - 报名
+    - 截止
+    - 公示
+    - 选拔
+    - 考试
+    - 讲座
+    - 竞赛
+    - 提交
+    - 答辩
+    - 免试
+    - 成绩
+    - 调课
+    - 选课
+    - 招聘
+    - 科研
+    default_cats:
+    - exam
+    - competition
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-labor":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-labor:
     name: 劳动教育课程平台
     kind: web
     scope: school
-    prefilter: [选课, 报名, 新增课程, 劳动教育, 余量, 截止]
-    default_cats: [task, lecture]
+    prefilter:
+    - 选课
+    - 报名
+    - 新增课程
+    - 劳动教育
+    - 余量
+    - 截止
+    default_cats:
+    - lecture
+    - task
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-mp-wzjy":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-mp-wzjy:
     name: 东南大学文化素质教育中心（公众号）
     kind: web
     scope: school
-    prefilter: [讲座, 活动, 报名, 预约, 素质, 通知, 时间, 地点, 工作台]
-    default_cats: [lecture, task, notice]
+    prefilter:
+    - 讲座
+    - 活动
+    - 报名
+    - 预约
+    - 素质
+    - 通知
+    - 时间
+    - 地点
+    - 工作台
+    default_cats:
+    - lecture
+    - task
+    - notice
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-  "web-lecture":
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
+  web-lecture:
     name: 人文讲座（预约系统 · 网站 · 公众号）
     kind: web
     scope: school
-    prefilter: [讲座, 预约, 人文, 素质, 时间, 地点, 开放, 余量, 六朝松, 讲堂, 文化素质]
-    default_cats: [lecture, task]
+    prefilter:
+    - 讲座
+    - 预约
+    - 人文
+    - 素质
+    - 时间
+    - 地点
+    - 开放
+    - 余量
+    - 六朝松
+    - 讲堂
+    - 文化素质
+    default_cats:
+    - lecture
+    - task
     roles: {}
-    sender_filter: { mode: "off", whitelist: [], blacklist: [], roles: { allow: [], deny: [] }, dry_run: false, log_filtered: true }
-
+    sender_filter:
+      mode: 'off'
+      whitelist: []
+      blacklist: []
+      roles:
+        allow: []
+        deny: []
+      dry_run: false
+      log_filtered: true
 role_prior:
-  课程老师:   [homework, exam]
-  辅导员:     [notice, task]
-  教务处老师: [exam, notice]
-  班干部:     [task, lecture]
-  课代表:     [homework, task]
-  unknown:    [全部]
-
-# ---- 各学院站点画像（ADR-024，scripts/gen_colleges_yml.py 生成）----
-
+  课程老师:
+  - homework
+  - exam
+  - research
+  辅导员:
+  - task
+  - notice
+  教务处老师:
+  - exam
+  - notice
+  班干部:
+  - lecture
+  - task
+  课代表:
+  - homework
+  - task
+  unknown: []

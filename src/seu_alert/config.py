@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Iterable, Optional
+
+if TYPE_CHECKING:
+    from .pipeline.taxonomy import CategoryCatalog
 
 import yaml
 from dotenv import load_dotenv
@@ -45,12 +48,17 @@ class ConfigError(Exception):
     """配置缺失或非法——启动期直接失败，不带病运行。"""
 
 
-def load_env() -> None:
+def load_env(override: bool = False) -> None:
+    """把 .env 注入进程环境。
+
+    override=True 用于**运行期热重启**：python-dotenv 默认不覆盖已存在的环境变量，
+    第一次加载后进程里就是旧值，不覆盖会让"改完 .env 重启"读到旧配置。
+    """
     # 便携版优先读 exe 同级的 .env，其次源码树根
     root = runtime_root()
     for candidate in (root / ".env", PROJECT_ROOT / ".env"):
         if candidate.is_file():
-            load_dotenv(candidate)
+            load_dotenv(candidate, override=override)
             break
 
 
@@ -81,6 +89,7 @@ class Settings:
     chat_model: str
     # ---- 投稿提取栈（ADR-023）：统一 Chat Completion 协议 ----
     vision_base_url: str = ""       # 免费视觉模型（图片→文本）
+    jev_model: str = "NeoHorse-Jev-4B"   # JEV 请求体里的 model（ADR-039：与端点/密钥同组配置）
     vision_api_key: str = ""
     vision_model: str = ""
     big_base_url: str = ""          # 大模型（可选层：口语→规范文本）
@@ -101,6 +110,10 @@ class Settings:
     # ---- 临期提醒（ADR-023）----
     reminder_offsets: tuple[int, ...] = (24, 3)   # 截止前小时数
     reminder_interval: int = 60                  # 调度扫描间隔秒
+    # ---- 模型端点安全（ADR-035）：False = 拒绝 localhost/环回/私有/保留地址 ----
+    allow_private_model_endpoints: bool = False
+    # ---- 后台鉴权（进程级）：非本机监听必须设置；修改后需完整重启进程 ----
+    admin_token: str = ""
 
     @classmethod
     def parse_deliver_modes(cls, raw: str) -> tuple[str, ...]:
@@ -113,8 +126,8 @@ class Settings:
         return modes
 
     @classmethod
-    def from_env(cls) -> "Settings":
-        load_env()
+    def from_env(cls, override: bool = False) -> "Settings":
+        load_env(override=override)
         deliver_mode = os.environ.get("DELIVER_MODE", "file")
         modes = cls.parse_deliver_modes(deliver_mode)
         classifier = os.environ.get("CLASSIFIER", "stub")
@@ -131,18 +144,19 @@ class Settings:
             deliver_mode=deliver_mode,
             classifier=classifier,
             admin_qq=os.environ.get("ADMIN_QQ", ""),
-            jev_base_url=os.environ.get("JEV_BASE_URL", "https://tokenrhythm.studio"),
+            jev_base_url=os.environ.get("JEV_BASE_URL", "https://tokenrhythm.studio/v1/systemone"),
             jev_api_key=os.environ.get("JEV_API_KEY", ""),
-            chat_base_url=os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio"),
+            jev_model=os.environ.get("JEV_MODEL", "NeoHorse-Jev-4B"),
+            chat_base_url=os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio/v1/chat/completions"),
             chat_api_key=os.environ.get("CHAT_API_KEY", ""),
             chat_model=os.environ.get("CHAT_MODEL", "neohorse-1-9b"),
-            vision_base_url=os.environ.get("VISION_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio")),
+            vision_base_url=os.environ.get("VISION_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio/v1/chat/completions")),
             vision_api_key=os.environ.get("VISION_API_KEY", os.environ.get("CHAT_API_KEY", "")),
             vision_model=os.environ.get("VISION_MODEL", ""),
-            big_base_url=os.environ.get("BIG_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio")),
+            big_base_url=os.environ.get("BIG_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio/v1/chat/completions")),
             big_api_key=os.environ.get("BIG_API_KEY", os.environ.get("CHAT_API_KEY", "")),
             big_model=os.environ.get("BIG_MODEL", ""),
-            small_base_url=os.environ.get("SMALL_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio")),
+            small_base_url=os.environ.get("SMALL_BASE_URL", os.environ.get("CHAT_BASE_URL", "https://tokenrhythm.studio/v1/chat/completions")),
             small_api_key=os.environ.get("SMALL_API_KEY", os.environ.get("CHAT_API_KEY", "")),
             small_model=os.environ.get("SMALL_MODEL", os.environ.get("CHAT_MODEL", "neohorse-1-9b")),
             ocr_provider=os.environ.get("OCR_PROVIDER", "none"),
@@ -157,6 +171,10 @@ class Settings:
             reminder_offsets=tuple(
                 int(s) for s in os.environ.get("REMINDER_OFFSETS", "24,3").split(",") if s.strip()),
             reminder_interval=int(os.environ.get("REMINDER_INTERVAL", "60")),
+            allow_private_model_endpoints=os.environ.get(
+                "ALLOW_PRIVATE_MODEL_ENDPOINTS", "").strip().lower()
+            in ("1", "true", "yes", "on"),
+            admin_token=os.environ.get("ADMIN_TOKEN", "").strip(),
         )
 
     def ensure_dirs(self) -> None:
@@ -259,8 +277,41 @@ class GroupsConfig:
         return self.groups.get(group_id)
 
 
-def load_groups(path: Path) -> GroupsConfig:
+def parse_category_refs(value) -> tuple[str, ...]:
+    """层级类别引用：主类 或 主类:次类，逗号/列表均可（ADR-042）。"""
+    if isinstance(value, str):
+        value = value.split(",")
+    out = []
+    for item in value or []:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return tuple(out)
+
+
+def _primary_ids(allowed_categories: Optional[Iterable[str]] = None,
+                 catalog: Optional["CategoryCatalog"] = None) -> set[str]:
+    """解析跨配置引用的主类集合；未传目录时保持固定 9 类的历史行为。"""
+    if catalog is not None:
+        return set(catalog.primary)
+    if allowed_categories is not None:
+        return set(allowed_categories)
+    return set(CATS)
+
+
+def _catalog_primary(catalog: Optional["CategoryCatalog"]) -> set[str]:
+    """catalog 参数兼容主类 ID 集合，也兼容完整的 CategoryCatalog 对象。"""
+    if catalog is None:
+        return set(CATS)
+    primary = getattr(catalog, "primary", catalog)
+    return set(primary)
+
+
+def load_groups(path: Path, *, allowed_categories: Optional[Iterable[str]] = None,
+                catalog: Optional["CategoryCatalog"] = None) -> GroupsConfig:
     raw = load_yaml(path)
+    allowed = _catalog_primary(catalog) if catalog is not None else \
+        _primary_ids(allowed_categories)
     groups_raw = raw.get("groups") or {}
     if not isinstance(groups_raw, dict):
         raise ConfigError("groups.yml: groups 必须是映射")
@@ -275,8 +326,8 @@ def load_groups(path: Path) -> GroupsConfig:
             raise ConfigError(f"群 {gid} scope 非法: {scope!r}")
         if kind == "course" and not g.get("course"):
             raise ConfigError(f"群 {gid} kind=course 但未绑定 course")
-        cats = tuple(str(c) for c in (g.get("default_cats") or []))
-        bad = [c for c in cats if c not in CATS]
+        cats = parse_category_refs(g.get("default_cats"))
+        bad = [c for c in cats if c.split(":", 1)[0] not in allowed]
         if bad:
             raise ConfigError(f"群 {gid} default_cats 含未知类别: {bad}")
         roles_raw = g.get("roles") or {}
@@ -298,9 +349,9 @@ def load_groups(path: Path) -> GroupsConfig:
         )
     role_prior: dict[str, tuple[str, ...]] = {}
     for role, cats in (raw.get("role_prior") or {}).items():
-        cats_t = tuple(str(c) for c in (cats or []))
+        cats_t = parse_category_refs(cats)
         if cats_t and cats_t != ("全部",):
-            bad = [c for c in cats_t if c not in CATS]
+            bad = [c for c in cats_t if c.split(":", 1)[0] not in allowed]
             if bad:
                 raise ConfigError(f"role_prior[{role}] 含未知类别: {bad}")
         role_prior[str(role)] = cats_t
@@ -328,20 +379,48 @@ class TreeConfig:
     branches: tuple[TreeBranch, ...]
     extract_fields: dict[str, tuple[str, ...]]
     extract_trigger: str
+    # ---- ADR-035：JEV 分类树落地所需 ----
+    low_conf_margin: float = 0.15                              # 类别前两名概率差低于此值 → 低置信
+    categories: dict[str, tuple[str, str]] = field(default_factory=dict)   # cat → (label, criteria)
+    catalog: object = None              # CategoryCatalog（主类 → 次类，ADR-042）
 
 
-def load_tree(path: Path) -> TreeConfig:
+def load_tree(path: Path, *, allowed_categories: Optional[Iterable[str]] = None,
+              catalog: Optional["CategoryCatalog"] = None) -> TreeConfig:
     raw = load_yaml(path)
+    from .pipeline.taxonomy import Category, CategoryCatalog, build_catalog, validate_category_refs
+
+    # 先建立主/次类目录，再用它校验树内的分支、丢弃类别与提取字段。
+    # 也允许只传主类 ID 集合作为 catalog；未传目录时仍由 tree.yml 自身决定主类。
+    if isinstance(catalog, CategoryCatalog):
+        resolved = catalog
+    elif catalog is not None or allowed_categories is not None:
+        ids = (tuple(catalog.primary) if hasattr(catalog, "primary")
+               else tuple(catalog) if catalog is not None
+               else tuple(allowed_categories or ()))
+        from .pipeline.taxonomy import Category, default_catalog
+
+        base = default_catalog()
+        resolved = CategoryCatalog(
+            {c: base.primary.get(c) or Category(c, c) for c in ids},
+            {c: base.secondary.get(c, ()) for c in ids},
+        )
+    else:
+        resolved = build_catalog(raw)
+    allowed = set(resolved.primary)
     root = raw.get("root") or {}
     questions = tuple(str(q) for q in (root.get("questions") or []))
     if not questions:
         raise ConfigError("tree.yml: root.questions 不能为空")
     drop_if = root.get("drop_if") or {}
+    thresholds = raw.get("thresholds") or {}
+    if not isinstance(thresholds, dict):
+        raise ConfigError("tree.yml: thresholds 必须是映射")
     branches: list[TreeBranch] = []
     for b in raw.get("branches") or []:
         when = b.get("when") or {}
         cats = tuple(str(c) for c in (when.get("cat") or []))
-        bad = [c for c in cats if c not in CATS]
+        bad = [c for c in cats if c not in allowed]
         if bad:
             raise ConfigError(f"tree.yml 分支 when.cat 含未知类别: {bad}")
         branches.append(TreeBranch(
@@ -352,17 +431,27 @@ def load_tree(path: Path) -> TreeConfig:
     extract = raw.get("extract") or {}
     fields: dict[str, tuple[str, ...]] = {}
     for cat, fs in (extract.get("fields") or {}).items():
-        if cat not in CATS:
+        if cat not in allowed:
             raise ConfigError(f"tree.yml extract.fields 含未知类别: {cat}")
         fields[cat] = tuple(str(f) for f in (fs or []))
+    drop_cats = tuple(str(c) for c in (drop_if.get("cat_in") or []))
+    validate_category_refs(resolved, drop_cats, field="tree.yml root.drop_if")
+    # 类别定义：choice 的 criteria 直接取自这里（单一权威）
+    categories = {cat: (c.label, c.criteria) for cat, c in resolved.primary.items()}
+
     return TreeConfig(
         root_questions=questions,
-        drop_is_info_below=float(drop_if.get("is_info_below", 0.6)),
-        drop_cats=tuple(str(c) for c in (drop_if.get("cat_in") or [])),
+        # 阈值以 thresholds 为准；老配置只写了 root.drop_if 时回退到它
+        drop_is_info_below=float(thresholds.get("is_info_below",
+                                                drop_if.get("is_info_below", 0.6))),
+        drop_cats=drop_cats,
         state_max_chars=int(root.get("state_max_chars", 1500)),
         branches=tuple(branches),
         extract_fields=fields,
         extract_trigger=str(extract.get("trigger", "")),
+        low_conf_margin=float(thresholds.get("low_conf_margin", 0.15)),
+        categories=categories,
+        catalog=resolved,
     )
 
 
@@ -386,13 +475,16 @@ class SubscriptionsConfig:
     subs: dict[str, Subscription]
 
 
-def load_subscriptions(path: Path) -> SubscriptionsConfig:
+def load_subscriptions(path: Path, *, allowed_categories: Optional[Iterable[str]] = None,
+                       catalog: Optional["CategoryCatalog"] = None) -> SubscriptionsConfig:
     raw = load_yaml(path)
+    allowed = _catalog_primary(catalog) if catalog is not None else \
+        _primary_ids(allowed_categories)
     subs: dict[str, Subscription] = {}
     for qq, s in (raw.get("subscriptions") or {}).items():
         s = s or {}
         cats = tuple(str(c) for c in (s.get("cats") or []))
-        bad = [c for c in cats if c not in CATS]
+        bad = [c for c in cats if c not in allowed]
         if bad:
             raise ConfigError(f"用户 {qq} cats 含未知类别: {bad}")
         kw = s.get("keywords") or {}

@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import inspect
 import json
 import sys
 from collections import defaultdict
@@ -21,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from seu_alert.config import CATS  # noqa: E402
-from seu_alert.contracts import RawEvent  # noqa: E402
+from seu_alert.contracts import ClassifiedEvent, RawEvent  # noqa: E402
 from seu_alert.pipeline.classifier_stub import classify_stub  # noqa: E402
 from seu_alert.pipeline.prefilter import Deduper, Prefilter, Stage  # noqa: E402
 
@@ -76,16 +78,39 @@ def get_classifier(name: str):
     if name == "stub":
         return classify_stub
     if name == "tree":
-        try:
-            from seu_alert.pipeline.tree import TreeClassifier  # P2 落地后启用
-        except ImportError as e:
+        # ADR-035：JEV 分类树已落地；金标准集可直接跑它（需要 .env 配好 JEV 端点与密钥）
+        from seu_alert.config import Settings, load_groups
+        from seu_alert.pipeline.jev import JevClient
+        from seu_alert.pipeline.review import ReviewEngine
+        from seu_alert.pipeline.telemetry import Telemetry
+        from seu_alert.pipeline.tree import TreeClassifier
+        s = Settings.from_env()
+        if not (s.jev_base_url and s.jev_api_key):
             raise SystemExit(
-                "tree 分类器尚未实现（P2）；现在请用 --classifier stub") from e
-        return TreeClassifier()
+                "JEV 未配置（.env 的 JEV_BASE_URL / JEV_API_KEY），"
+                "无法用 --classifier tree；可先用 --classifier stub")
+        tev = Telemetry()
+        groups = None
+        try:
+            groups = load_groups(s.config_dir / "groups.yml")
+        except Exception:                       # 画像缺失不影响金标准集
+            groups = None
+        engine = ReviewEngine(
+            s, jev=JevClient(s.jev_base_url, s.jev_api_key, telemetry=tev,
+                             allow_private=s.allow_private_model_endpoints),
+            chat={}, telemetry=tev, groups=groups,
+            allow_private=s.allow_private_model_endpoints)
+        return TreeClassifier(engine)
     raise SystemExit(f"未知分类器: {name}")
 
 
 def evaluate(rows: list[GoldRow], classifier, prefilter: Prefilter | None = None) -> dict:
+    """同步入口（保持原有调用方式）；内部按异步跑，兼容同步/异步分类器。"""
+    return asyncio.run(evaluate_async(rows, classifier, prefilter))
+
+
+async def evaluate_async(rows: list[GoldRow], classifier,
+                         prefilter: Prefilter | None = None) -> dict:
     pf = prefilter or Prefilter()
     deduper = Deduper()
     confusion: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -93,6 +118,7 @@ def evaluate(rows: list[GoldRow], classifier, prefilter: Prefilter | None = None
     keep_tp = keep_fp = keep_fn = keep_tn = 0
     prefilter_miss: list[str] = []          # 该留被预筛挡
     prefilter_leak: list[str] = []          # 闲聊漏过预筛
+    model_drop: list[str] = []              # 该留被模型判否（可能误杀）
     urg_exact = urg_within1 = urg_n = 0
     ddl_total = ddl_hit = 0
     ddl_miss: list[str] = []
@@ -113,6 +139,18 @@ def evaluate(rows: list[GoldRow], classifier, prefilter: Prefilter | None = None
             continue
         deduper.register(d.content_hash, r.id)
         item = classifier(ev, f"gs-{r.id}", None)
+        if inspect.isawaitable(item):
+            item = await item
+        if not isinstance(item, ClassifiedEvent):
+            # JEV 判定丢弃（is_info 低于阈值 / cat=chat）：算作预测 DROP
+            pred = DROP
+            confusion[r.cat][pred] += 1
+            if gold_keep:
+                keep_fn += 1
+                model_drop.append(r.id)
+            else:
+                keep_tn += 1
+            continue
         pred = item.cat
         pred_keep = pred != "chat"
         if gold_keep and pred_keep:
@@ -157,6 +195,7 @@ def evaluate(rows: list[GoldRow], classifier, prefilter: Prefilter | None = None
                  "accuracy": (keep_tp + keep_tn) / keep_total if keep_total else 0.0},
         "prefilter_miss": prefilter_miss,
         "prefilter_leak": prefilter_leak,
+        "model_drop": model_drop,
         "urg": {"n": urg_n, "exact": urg_exact, "within1": urg_within1},
         "deadline": {"total": ddl_total, "hit": ddl_hit, "miss": ddl_miss},
     }
@@ -175,6 +214,9 @@ def format_report(m: dict, classifier_name: str, src: str) -> str:
     if m["prefilter_miss"]:
         L += [f"**预筛漏检（该留的被挡在模型前，{len(m['prefilter_miss'])} 条）**："
               + "、".join(m["prefilter_miss"][:20]), ""]
+    if m.get("model_drop"):
+        L += [f"**模型判否（该留的被模型丢弃，{len(m['model_drop'])} 条）**："
+              + "、".join(m["model_drop"][:20]), ""]
     L += ["## 分类指标", "", "| 类别 | Precision | Recall | F1 | 支持数 |",
           "|---|---|---|---|---|"]
     for c in sorted(m["metrics"], key=lambda x: -m["metrics"][x]["support"]):

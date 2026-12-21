@@ -25,12 +25,15 @@
 |---|---|
 | **多源采集** | 教务处六栏目、33 个学院官网、讲座预约系统、劳动教育平台、公众号；QQ 群作为可选内部通道 |
 | **渠道画像 + 预筛** | 每个群/站点有画像（类别先验、预筛词、发送者过滤），低成本挡掉灌水，**宁漏勿误** |
-| **JEV 分类树** | 封闭集判断交给结构化决策模型（根调用 + 按类别分支），分类一次、匹配多次 |
+| **JEV 分类树** | 封闭集判断由 JEV 主判；根调用先选主类别，再按该主类别的次类集合进行第二层判定（每层最多 16 选项），后接 L3 分支与 L4 小模型提取 |
+| **两层类别目录** | 主类别 → 次类别可在后台可视化维护；模型提示词、学院采集范围、群默认类别与角色先验同步使用同一目录（ADR-042） |
 | **投稿提取栈** | OCR / 视觉模型 → 大模型 → 小模型的降级链，把图片与口语化投稿转成规范通知 |
 | **按需订阅** | 「群/站点 × 类别 × 关键词 × 免打扰时段」，支持即时与 Digest 两种粒度 |
 | **多渠道分发** | 文件（测试期留档）、PushPlus（微信强推送）、QQ 私聊（内部测试），可组合 |
 | **临期提醒** | 带 deadline 的通知在截止前多轮提醒（默认 24h / 3h，可配），到点即发、不重复发 |
 | **核验数据层** | `+1 确认 / 报错` 双向反馈，多人确认后标记为已核验 |
+| **AI 语义审核台** | JEV / 大模型 / 小模型三条工作流统一追踪：活动期 400ms 实时监控、错误原因与修复建议、黄色警告解释、三模型层状态、判定分布；口径、偏向、阈值与并发**保存即生效**；历史重审（低置信 / 近期 / 被丢弃）与样本就地纠偏（ADR-035/043） |
+| **配置保存即生效** | 控制台改完 `.env` 与各 YAML 保存后**自动热重启后台**，无需手动重启进程；顶栏另有「重启后端」按钮（ADR-037） |
 | **自包含采集** | 不依赖任何外部程序先跑一遍；直接抓取公开页面 |
 
 ## 采集源
@@ -75,10 +78,14 @@ python -m venv .venv
 cp .env.example .env          # 模型密钥、PushPlus token、各源会话
 cp config/subscriptions.yml.example config/subscriptions.yml   # 首次启动也会自动生成
 
-# 3. 运行
+# 3. 运行（Windows 可双击根目录 start.bat，同时启动主管道与后台）
+start.bat
+# 或分别启动
 python -m seu_alert.main       # 主管道（采集 + 分发 + 提醒）
 python -m seu_alert.admin      # 后台管理界面（浏览器打开 127.0.0.1:8000）
 python -m seu_alert.admin --no-browser   # 不自动开浏览器（Edge 以管理员运行时常用）
+
+# 启动器自动识别端口：已有本项目服务时可访问/关闭后重启；其他服务占用时改用空闲端口
 
 # 4. 测试
 python -m pytest -q
@@ -91,9 +98,9 @@ python -m pytest -q
 
 | 形态 | 产物 | 说明 |
 |---|---|---|
-| **Windows 便携版** | `dist/seu_alert-portable-win/`（zip） | PyInstaller one-dir，双击即跑，无需 Python；数据与配置在 exe 同级目录 |
+| **Windows 便携版** | `dist/seu_alert-portable-win/`（zip） | PyInstaller one-dir，双击即跑，无需 Python；本地构建默认自签名并校验，数据与配置在 exe 同级目录 |
 | **Linux 服务器版** | `dist/seu_alert-portable-server/`（tar.gz） | 无头二进制 + systemd unit；绑定 `0.0.0.0:8000`，适合常驻服务器 |
-| **源码运行** | — | `python -m seu_alert.main` / `-m seu_alert.admin` |
+| **源码运行** | — | 双击 `start.bat`，或分别运行 `python -m seu_alert.main` / `-m seu_alert.admin` |
 
 构建源码分别在 [`win/`](win/) 与 [`linux/`](linux/)；产物一律输出到 `dist/`（已 gitignore）。
 
@@ -122,14 +129,16 @@ push / PR 时跑测试并构建两个平台，打 `v*` tag 时发布 GitHub Rele
 ```
 src/seu_alert/
 ├── adapters/            # 采集：onebot（QQ 反向 WS）、web/*（各站点直采）、user_report（投稿）
-├── pipeline/            # 预筛 → 分类 → 提取栈 → 匹配 → 提醒 → 编排
+├── pipeline/            # 预筛 → 分类（规则树 / JEV 树）→ 语义复核 → 提取 → 匹配 → 提醒 → 编排
 ├── deliver/             # 分发出口：file / pushplus / qq
 ├── store/               # SQLite schema、连接、查询
 ├── admin.py             # 后台管理（Flask）
+├── admin_review.py      # 后台「AI 语义审核」接口（ADR-035）
+├── review_page.py       # 后台「AI 语义审核」页面片段（CSS/HTML/JS）
 ├── botcmd.py            # /sub /unsub /mute /digest /confirm /report
 ├── config.py            # 配置加载与校验（.env + YAML）
 └── contracts.py         # RawEvent / ClassifiedEvent 数据契约
-config/                  # 群画像、分类树、订阅模板、各采集源配置
+config/                  # 群画像、分类树、审核口径（ai-review.yml）、订阅模板、各采集源配置
 win/ · linux/            # 两个平台的构建源码
 tests/                   # pytest（含真实页面夹具）
 ```
@@ -146,7 +155,7 @@ tests/                   # pytest（含真实页面夹具）
 | seu-lecture-cli | Python · 人文讲座预约 CLI | 讲座列表分页解析（**仅监控，不移植预约/抢票**） | MIT |
 | [NapCat](https://github.com/NapCatQQ/NapCat) | OneBot 11 实现 | 反向 WS 事件协议、token 鉴权 | 协议级参考，不依赖其代码 |
 | [PushPlus](https://www.pushplus.plus/) | 微信模板消息推送服务 | 订阅制 token 推送通道 | 第三方服务 |
-| JEV（NeoHorse-Jev-4B） | 分类模型服务 | `/v1/decision` 分类树（1–16 题 noul/choice/score） | 模型服务 |
+| JEV（NeoHorse-Jev-4B） | 分类模型服务 | `/v1/systemone` 分类树（1–16 题 noul/choice/score） | 模型服务 |
 
 **使用边界**：本项目只参考架构与数据形态，不复制上述项目的可执行分发物。各参考项目的版权
 与许可归原作者所有，详见 [NOTICE](NOTICE)。

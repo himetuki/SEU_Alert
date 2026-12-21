@@ -8,8 +8,8 @@
 groups:
   "123456789":                        # group_id：绑定用 id，改名/换届不失效；name 只是标签
     name: 马原群
-    kind: course                      # course | grade | cadre | class | program | club | other
-    course: 马原                       # kind=course 时绑定；多群可绑同一门课（理论+习题课）
+    kind: course                      # course | grade | cadre | class | program | club | web | other
+    course: 马原                       # kind=course 时必填（缺了整份文件会被拒绝加载）
     scope: course                     # course | grade | class | school
     prefilter: [作业, DDL, 截止, 考试, 范围, 提交, 大作业]   # 画像词，与通用词取并集
     default_cats: [homework, exam]    # 该群常见类别（先验，不替代 JEV 判断）
@@ -46,12 +46,60 @@ role_prior:
 
 **新群引导（进群 onboarding）**：bot 首次在某群发言或被拉入 → DM 管理员：检测到群名、群主、管理员清单 → 按群名自动猜画像（群名含课程名 → course；"级/年级" → grade；"班干部" → cadre；"SRTP/大创" → program）→ **猜测永远待确认，不静默生效** → 管理员用命令或直接编辑 YAML 完成配置。`unknown` 角色回退全量 9 类。
 
+## 两层类别目录（tree.yml，ADR-042）
+
+主类别与次类别分开配置，唯一权威在 `tree.yml`；模型提示词、学院采集、角色先验与规则分类都从这里同步。
+主类别保持原 9 个 ID（兼容历史数据与订阅），并可在后台新增自定义主类别（总数 1–16）；每个主类别下 1–16 个次类别，**每层每次分类最多 16 个选项**。
+
+```yaml
+categories:                              # 第一层：主类别
+  homework: { label: 作业, criteria: "课程作业、实验、报告与习题提交" }
+  exam:     { label: 考试, criteria: "考试安排、补考、考场与成绩" }
+  # …其余 7 个主类别…
+
+secondary_categories:                   # 第二层：主类别 → 次类别
+  homework:
+    - { id: problem_set, label: 习题作业, criteria: "习题册、课后习题与在线练习" }
+    - { id: lab_report,  label: 实验报告, criteria: "课程实验、实验数据与报告提交" }
+    - { id: course_paper, label: 课程论文, criteria: "课程论文、调研报告与课程设计" }
+  exam:
+    - { id: midterm, label: 期中考试, criteria: "期中考试安排、范围与考场" }
+    - { id: final,   label: 期末考试, criteria: "期末考试安排、范围与考场" }
+    - { id: makeup,  label: 补考缓考, criteria: "补考、缓考与重修考试" }
+    - { id: cet,     label: 四六级考试, criteria: "大学英语四六级等等级考试" }
+  # …其余主类别各有自己的次类别集合…
+
+cat2_policy: "先选主类别，再仅在该主类别的次类别中选一个；无次类时取该主类别的默认次类"
+```
+
+**约束（保存与加载都校验）**：
+
+| 约束 | 规则 |
+|---|---|
+| 主类别数量 | 1–16（默认 9 类，可在后台添加自定义主类） |
+| 每个主类别的次类别数量 | 1–16 |
+| 次类别 ID | 小写字母/数字/下划线，2–48 位，同一主类别内唯一 |
+| 不同主类别的次类别集合 | **不得完全相同**（按 ID 集合比较，与顺序无关） |
+| 模型选择 | JEV 先主类、后次类；大/小模型复核同样两阶段，次类只在该主类集合内选择 |
+
+**同步范围**：
+- JEV / 大模型 / 小模型提示词自动追加完整层级目录，自定义 `system_prompt` 也不会丢失类别清单；
+- `classification.yml` 的规则仍按主类别工作，无规则命中时补该主类别的默认次类；
+- `groups.yml` 的 `default_cats` 可写 `homework` 或 `homework:problem_set`（逗号分隔），角色先验同样支持；
+- `colleges.yml` 每行可选 `categories`（主类白名单）与 `secondary_categories`（主类 → 次类白名单）；
+- 历史 `items.cat2` 若等于旧主类别 ID 或为空，展示/重审时归一为该主类别的默认次类别；
+- 订阅匹配仍按主类别 `cat`，不改变既有分发覆盖面。
+
+后台「配置概览 → JEV 分类树」可可视化添加主类别、增删改次类别，并对上述约束给出中文错误提示。新增主类别的 ID 须为 2–48 位小写字母、数字或下划线且以字母开头；原有主类 ID 在编辑器中只读，避免历史数据引用失效。群画像、角色先验、学院范围、规则与订阅均支持目录中的自定义主类。
+
+配置页所有区块首次访问默认折叠；每个区块的展开/收起状态保存在浏览器 `localStorage`，刷新、关闭或重启服务后恢复，「全部展开 / 全部收起」同样生效。
+
 ## tree.yml（分类树）
 
 ```yaml
 root:                                  # L2 · JEV 根调用
   call: jev
-  questions: [is_info, cat, cat2, urg, has_ddl, action]
+  questions: [is_info, cat, urg, has_ddl, action]   # 次类别通过后单独调用（ADR-042）
   drop_if: { is_info_below: 0.6, cat_in: [chat] }
   state_max_chars: 1500                # 自行截断，防上游 422
 
@@ -135,7 +183,7 @@ python scripts/reclassify_items.py --apply    # 写回 items.cat/cat2
 subscriptions:
   "100001":                         # 用户 QQ（主号加小号为好友）
     groups: ["123456789"]           # bot 可见的群；["*all"] = 全局追某类
-    cats: ["homework", "exam"]      # cat 或 cat2 命中即中（OR 语义）
+    cats: ["homework", "exam"]      # 只按主类别匹配（cat2 是从属次类，不再参与订阅 OR）
     keywords: { inc: ["大创"], exc: ["推销", "广告"] }   # 可选细筛
     quiet: ["23:00-07:00"]          # 免打扰时段
     instant_min_urg: 2              # urg ≥ 此值且非免打扰 → 即时分发；其余进 Digest
@@ -146,7 +194,7 @@ subscriptions:
 
 **新用户默认值**（宁漏勿误，觉得窄了随时开）：全部群 × {homework, exam, task, notice}，静默 23:00–07:00，即时 urg ≥ 2。
 
-**匹配规则**：`群 ∈ groups`（ClassifiedEvent.groups 任一命中）∧（`cat ∈ cats` ∨ `cat2 ∈ cats`）∧（keywords 无 inc 或有命中）∧ 无 exc 命中。
+**匹配规则**：`群 ∈ groups`（ClassifiedEvent.groups 任一命中）∧ `cat ∈ cats`（ADR-042：次类不参与主类订阅）∧（keywords 无 inc 或有命中）∧ 无 exc 命中。
 
 **中文类别别名**（用户记中文，系统存英文 cat）：活动 → {lecture, task}；考试 → {exam}；科研 → {research, competition}；作业 → {homework}；通知 → {notice, task}；讲座 → {lecture}；交流/访学 → {exchange}。
 
@@ -269,7 +317,113 @@ keyword: ""        # 可选：只监控标题含关键词的讲座
 | `classification.yml` | 规则表（类别/优先级/urg/动作/关键词/排除词）、来源与频道白名单、标题覆盖词、栏目前缀、默认类别 |
 
 密钥类字段只返回「是否已配置」，输入留空 = 保持原值。保存先全量校验，再按文件原子写；
-「重置默认 / 取消 / 保存 / 确定」四键齐全。改完需重启后台进程生效。
+**写盘成功后自动热重启后台**（ADR-037）：重建采集轮询、分发出口、提醒调度与审核引擎，
+界面提示「已保存并重启后台，新配置已生效」。新配置校验不过关时不会切换，旧运行时继续服务并报错说明。
+没有未保存改动时「保存」不会写盘（避免误触整份重写）。顶栏「♻ 重启后端」可随时手动重建。
+「重置默认 / 取消 / 保存 / 确定」四键齐全。
+
+**模型地址一律填完整接口地址**（ADR-040）：`JEV_BASE_URL` 形如 `http://host:3425/v1/systemone`，
+`CHAT_BASE_URL` / `VISION_/BIG_/SMALL_BASE_URL` 形如 `http://host:3425/v1/chat/completions`。
+客户端**不会**再自动拼接 `/v1/...`；写成主机根地址会得到 404，并按提示补全即可。
+
+## AI 语义审核引擎（ai-review.yml，ADR-035）
+
+后台「AI 语义审核」页的可视化编辑对象。**与其它配置不同：保存后热生效，无需重启**
+（文件按 mtime 重载，后台进程与 QQ 通道进程都会在下一次模型调用前吃到新口径）。
+模型端点与密钥仍只在 `.env`（「配置」页修改，重启生效），本文件只管"怎么审"。
+
+```yaml
+version: 1
+
+jev:                                 # JEV 结构化决策：L2 根调用 + L3 分支
+  enabled: true                      # false = 暂停调用；期间按 bias.fallback_on_error 走兜底
+  timeout_sec: 20                    # 单次请求超时，5–120
+  concurrency: 4                     # 并发上限（有界并发闸），1–16
+  preamble: ""                       # 审核口径：注入 state 开头的判定倾向说明；留空 = 内置默认（随 bias.stance）
+  is_info_instructions: ""           # 覆写 is_info 题干；留空 = 内置默认
+  has_ddl_instructions: ""           # 覆写 has_ddl 题干；留空 = 内置默认
+  system_prompt: ""                  # 整体覆盖内置判定倾向（preamble 优先于此）
+  extra_prompt: ""                   # 补充审核规则：追加在口径之后，优先级更高
+
+big:                                 # 大模型：语义复核 / 投稿整理 / 公众号代读
+  enabled: true                      # false = 暂停调用，降级到小模型或规则
+  timeout_sec: 60                    # 5–180
+  concurrency: 2                     # 1–8
+  temperature: null                  # 留空（null）= 请求不带该参数，沿用服务端默认；取值 0–2
+  system_prompt: ""                  # 完全覆盖复核主提示词；留空 = 内置默认
+  extra_prompt: ""                   # 补充审核规则：追加在默认口径之后，优先级高于默认口径
+
+small:                               # 小模型：备用复核 / L4 开放集提取
+  enabled: true
+  timeout_sec: 60
+  concurrency: 2
+  temperature: null
+  system_prompt: ""
+  extra_prompt: ""
+
+## 引擎编排与个人简报（ADR-049）
+
+「按引擎编排」执行完整长流水线，不是只跑规则/JEV：
+
+1. 规则分类器或 JEV 两层分类给出初判；
+2. 低置信、JEV 失败或主/次类判定不足时，`auto` 依次调用**大模型深度分析 → 小模型复核**，直到结论稳定或可用层耗尽；
+3. 需要时由小模型提取截止时间等开放字段；
+4. 分发前按订阅者类别与关键词偏好生成 60–160 字个人简报，小模型优先、大模型兜底；全部失败仍发送原文模板，不阻断通知。
+
+历史重审选择「按引擎编排」时同样走上述流程；「仅 JEV / 大模型 / 小模型」才是单层重审。
+
+bias:                                # 审核偏向（三条工作流共用）
+  stance: strict                     # strict=宁漏勿误（默认）| balanced=均衡 | recall=宁误勿漏
+  escalate_on_low_conf: auto         # 低置信升级：auto=大模型→小模型递进 | none | small | big
+  fallback_on_error: auto            # JEV 失败：auto=大模型→小模型→规则 | rules | small | big
+  conflict: review                   # JEV 与 LLM 复核不一致时：jev | llm | review（保持 JEV 并标低置信）
+  confidence_floor: 0.6              # LLM 复核置信度低于此值 → low_conf，0–1
+  learn_from_review: true            # 把管理员纠偏样本作为 few-shot 注入 LLM 复核口径
+  sample_limit: 6                    # 正 / 负样本各取最近几条，0–15
+  shadow_rate: 0.0                   # 影子抽样比例 0–1：规则树判定后按比例送模型，只记录不生效
+  shadow_layer: jev                  # 影子抽样用哪一层：jev | big | small
+  breaker_failures: 3                # 一层连续失败多少次自动熔断，0 = 关闭熔断，1–50
+  breaker_cooldown_sec: 60           # 熔断冷却秒数，5–3600；冷却结束自动恢复，也可在审核页手动复位
+  scope_mode: all                    # 送审范围：all | exclude | only
+  scope_sources: []                  # 配合 scope_mode 的来源列表：qq_group / web_crawl / user_report
+```
+
+**字段语义**：
+
+| 字段 | 作用 |
+|---|---|
+| `jev.preamble` | 注入 JEV `state` 最前面的「审核口径」。题干（`cat` 各类别 criteria）唯一权威仍是 `tree.yml` 的 `categories`，这里不重复 |
+| `jev.system_prompt` | 整体替换内置判定倾向（`preamble` 优先于此）；都没有时随 `bias.stance` |
+| `jev.extra_prompt` | JEV 的补充审核规则，追加在口径之后（与 `preamble`/`system_prompt` 拼成同一段注入 `state`，上限 1500 字） |
+| `*.system_prompt` | 为空 = 用内置默认口径；非空 = 整体替换默认口径。无论是否覆盖，类别清单、审核偏向、补充规则、纠偏样本都会自动追加 |
+| `*.extra_prompt` | 推荐的可调入口：写个人或院系口径，如「实验室组会通知一律判 lecture」「只需知晓的转发不要标紧急」 |
+| `bias.stance` | 同时影响三层：改写 JEV 的内置口径、写入 LLM 复核提示词的偏向段。`recall` 会放宽丢弃并抬高紧急度，仅在校准验证后使用 |
+| `bias.shadow_rate` | 规则树（`CLASSIFIER=stub`）下评估模型质量的零风险方式：影子结论写 `labels(source=shadow)`，不进信息流、不触发分发 |
+| `bias.scope_*` | 不送审的来源直接用规则分类器判定，不产生模型调用 |
+
+**JEV 阈值**不在本文件，权威仍是 `tree.yml` 的 `thresholds.is_info_below`（低于则丢弃）与
+`thresholds.low_conf_margin`（类别前两名概率差小于此值 → 低置信）；审核页的阈值滑块保存即写回 `tree.yml`，
+与「配置」页编辑的是同一份数据。
+
+**调用记录**：每次模型调用写入 `model_calls` 表——`endpoint`（jev | chat）、`model`、`layer`（jev | big | small | vision）、
+`stage`（root | branch | review | normalize | ocr | wechat | extract | test）、`ref`（关联的 event / submission / 任务 id）、
+`questions`（JEV 题数）、`resp_json`（原始响应，截断 4 KB）、`verdict_json`（判定摘要）、`latency_ms`、`trace_id`、
+`in_tokens` / `out_tokens`、`ok`、`err`。失败调用同样落库，`ok=0`。
+
+**人工纠偏**：`items.review_lock=1` 表示管理员已确认或已改写该条判定，历史重审默认跳过；
+`labels(source=review)` 记录每一次「判对 / 纠偏」，同时是 `bias.learn_from_review` 的样本来源。
+
+**重审模式**（审核页「历史重审」）：
+
+| mode | 范围 | 写回 |
+|---|---|---|
+| `low_conf` | `items.low_conf=1` 且未锁定 | 类别 / 紧急度 / 低置信标记 |
+| `recent` | 最近 N 条且未锁定 | 同上，并统计改判条数（校准提示词与阈值用） |
+| `dropped` | 被 JEV 丢弃、记在 `filtered_log(stage=jev_drop)` 的事件 | 只出复核结论；勾选「恢复入库」才把判定为信息的写回信息流（不补发推送） |
+
+**端点安全**：模型请求发出前校验端点，仅允许 http/https，并拒绝 localhost、环回、私有与保留地址
+（防后台被利用把 Bearer 密钥发往内网或任意主机）。确需本地或局域网模型时显式设置
+`ALLOW_PRIVATE_MODEL_ENDPOINTS=1`；默认关闭。
 
 ## bot 命令表
 
@@ -307,14 +461,24 @@ ONEBOT_REVERSE_PORT=3001
 ONEBOT_TOKEN=change-me
 
 # 模型
-JEV_BASE_URL=https://tokenrhythm.studio
+JEV_BASE_URL=https://tokenrhythm.studio/v1/systemone      # 完整接口地址（ADR-040：客户端不拼路径）
 JEV_API_KEY=sk_...
-CHAT_BASE_URL=https://tokenrhythm.studio
+JEV_MODEL=NeoHorse-Jev-4B   # JEV 请求体里的 model（「配置概览」页可改，保存后自动重启，ADR-039）
+CHAT_BASE_URL=https://tokenrhythm.studio/v1/chat/completions   # 完整地址，可指向任意 OpenAI 兼容端点
 CHAT_API_KEY=sk_...
 CHAT_MODEL=neohorse-1-9b
+ALLOW_PRIVATE_MODEL_ENDPOINTS=0     # 默认拒绝 localhost/环回/私有/保留地址的模型端点；只有用本地模型时才设 1（ADR-035）
+
+# API Key 不能使用模板占位值（如 sk_在这里填平台密钥、sk_...、change-me），也不能包含中文或空白。
+# 占位值会被视为未配置，不会发送请求；在「配置概览」保存时会直接提示修正。
 
 ADMIN_QQ=100000            # 管理员（告警、复核队列接收人）
+ADMIN_TOKEN=              # 后台鉴权令牌（进程级）；非本机监听必须设置，修改后完整重启进程
 ```
+
+`ADMIN_TOKEN` 不通过「配置概览」页面修改。配置后浏览器会使用原生 Basic Auth 提示登录
+（用户名 `admin`，密码为令牌）；脚本可使用 `Authorization: Bearer <ADMIN_TOKEN>`。
+`ADMIN_HOST` 为 `0.0.0.0`、`::` 或局域网地址时，未设置 `ADMIN_TOKEN` 将拒绝启动。
 
 **运行方式**（venv 与 pip 缓存均在项目内）：
 
@@ -341,25 +505,35 @@ src/seu_alert/
 │   ├── __init__.py
 │   ├── base.py        # ✅ Adapter 协议（后续爬虫/上报都实现它）
 │   └── onebot.py      # ✅ OneBot 11 反向 WS 服务端 + 事件解析 + action 调用
-├── pipeline/          # P1/P2 填充
-│   ├── prefilter.py       # 发送者过滤 → 去重 → 关键词预筛（顺序不可反）
-│   ├── classifier_stub.py # 假分类器（P1）
-│   ├── jev.py             # JEV 客户端：有界并发队列、退避重试、hash 缓存
-│   ├── chat_client.py     # L4 小模型客户端（禁思考参数）
-│   ├── extract.py         # 课程别名词典 + 截止时间正则；L4 归一化
-│   ├── tree.py            # 按 tree.yml 驱动分类树
-│   └── matcher.py         # 订阅匹配
+├── pipeline/
+│   ├── prefilter.py       # ✅ 发送者过滤 → 去重 → 关键词预筛（顺序不可反）
+│   ├── classifier_stub.py # ✅ 配置驱动的规则分类器（CLASSIFIER=stub）
+│   ├── llm.py             # ✅ Chat Completion 客户端（大/小/视觉模型；禁思考参数、退避重试、调用追踪）
+│   ├── jev.py             # ✅ JEV /v1/decision 客户端：有界并发、退避重试、state 截断、响应校验（ADR-035）
+│   ├── tree.py            # ✅ 按 tree.yml 驱动的分类树：L2 根调用 → L3 分支 → L4 提取（CLASSIFIER=tree）
+│   ├── review.py          # ✅ 审核引擎：热配置口径与偏向、LLM 语义复核、历史重审、纠偏样本（ADR-035）
+│   ├── telemetry.py       # ✅ 统一审核追踪：调用环形缓冲、活动任务、各层聚合、并发闸、熔断
+│   ├── netguard.py        # ✅ 模型端点安全校验（仅 http/https，拒绝环回/私有/保留地址）
+│   ├── extract.py         # ✅ 截止时间正则兜底 + L4 小模型归一化
+│   └── matcher.py         # ✅ 订阅匹配
 ├── deliver/
-│   ├── base.py        # Deliverer 协议
-│   ├── file.py        # 测试期：outbox/<用户QQ>/*.txt
-│   └── qq.py          # 真实私聊推送（后置）
+│   ├── base.py        # ✅ Deliverer 协议与推送文案
+│   ├── file.py        # ✅ 测试期：outbox/<用户QQ>/*.txt
+│   ├── multi.py       # ✅ 多出口组合
+│   ├── pushplus.py    # ✅ PushPlus 微信强推送
+│   └── qq.py          # ✅ QQ 私聊推送
 ├── store/
-│   ├── schema.sql     # ✅ 10 张表
-│   └── db.py          # ✅ SQLite 连接 / schema 初始化
-├── botcmd.py          # P1/P3：私聊指令与管理员命令
-└── main.py            # P1：装配 + 启动
+│   ├── schema.sql     # ✅ 表结构
+│   ├── db.py          # ✅ SQLite 连接 / schema 初始化 / 幂等列迁移
+│   └── queries.py     # ✅ 管道读写函数
+├── botcmd.py          # ✅ /sub /unsub /mute /digest /confirm /report
+├── settings_io.py     # ✅ 配置行级读写（原子写）
+├── settings_schema.py # ✅ 控制台全量配置的 schema 与校验
+├── admin.py           # ✅ 后台管理（Flask + 自包含单页）
+├── admin_review.py    # ✅ 后台「AI 语义审核」视图的页面片段与接口（ADR-035）
+└── main.py            # ✅ 装配 + 启动
 
-tests/                 # ✅ test_config.py / test_onebot.py（22 项）
-config/                # ✅ groups.yml / tree.yml / subscriptions.yml（占位待校准）
+tests/                 # pytest
+config/                # groups.yml / tree.yml / classification.yml / ai-review.yml 等
 napcat/                # NapCat 解包目录（下载物，gitignore）
 ```

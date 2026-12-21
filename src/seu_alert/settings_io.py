@@ -34,6 +34,27 @@ def write_text(path: Path, text: str) -> None:
     _atomic_text(path, text)
 
 
+def header_of(path: Path) -> str:
+    """取出 YAML 文件开头的注释块（到第一条配置为止），写回时原样保留。"""
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    block: list[str] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("#") or not line.strip():
+            block.append(line)
+        else:
+            break
+    return "\n".join(block).rstrip() + "\n\n" if block else ""
+
+
+def dump_yaml(path: Path, data: dict) -> None:
+    """保留头部注释块，原子写回一份 YAML（结构化配置保存用）。"""
+    text = header_of(path) + yaml.safe_dump(
+        data, allow_unicode=True, sort_keys=False, width=120)
+    _atomic_text(path, text)
+
+
 def read_env(path: Path) -> dict[str, str]:
     """读 .env（不导出到进程环境）。忽略注释与空行，去引号。"""
     p = Path(path)

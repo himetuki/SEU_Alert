@@ -40,6 +40,9 @@ sudo journalctl -u seu_alert-server -f
 ```
 
 后台管理入口 `http://<服务器IP>:8000`；`.env` 填 PushPlus token / 讲座·劳动教育 CAS 账号。
+服务器默认绑定 `0.0.0.0`，因此**必须**设置高强度的 `ADMIN_TOKEN`，否则服务会拒绝启动。
+浏览器访问时会提示 Basic Auth（用户名 `admin`，密码为 `ADMIN_TOKEN`）；脚本可发送
+`Authorization: Bearer <ADMIN_TOKEN>`。`ADMIN_TOKEN` 为进程级配置，修改后需完整重启服务。
 
 ## CI 构建
 

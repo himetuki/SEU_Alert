@@ -43,10 +43,14 @@ class TestCatAxis:
     def test_cat_hit(self):
         assert match(_sub(cats=("homework",)), _item(cat="homework"), NOW) is not None
 
-    def test_cat2_hit_or_semantics(self):
-        """cat 不中但 cat2 中 → OR 语义命中。"""
+    def test_secondary_category_does_not_match_primary_subscription(self):
+        """ADR-042：cat2 是从属次类，不再是第二个主类，不应触发主类订阅。"""
         assert match(_sub(cats=("homework",)),
-                     _item(cat="notice", cat2="homework"), NOW) is not None
+                     _item(cat="notice", cat2="homework"), NOW) is None
+
+    def test_secondary_id_matches_same_primary(self):
+        assert match(_sub(cats=("homework",)),
+                     _item(cat="homework", cat2="problem_set"), NOW) is not None
 
     def test_miss(self):
         assert match(_sub(cats=("exam",)), _item(cat="homework"), NOW) is None

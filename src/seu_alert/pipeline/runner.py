@@ -1,13 +1,18 @@
-"""管道编排（P1）：RawEvent → 预筛 → 假分类器 → 匹配 → 文件分发。
+"""管道编排（P1）：RawEvent → 预筛 → 分类器 → 匹配 → 分发。
 
 fan-in 语义（ADR-009）：同内容通知在多个群出现只分类一次；重复拷贝把新群
 追加进 item.groups，只给**新命中**的用户补分发（已收过的不重发）。
+
+ADR-035：分类器可以是异步的（JEV 分类树要发网络请求），也可以判定"不入库"
+（JEV is_info 低于阈值或 cat=chat）——此时返回非 ClassifiedEvent 的判定对象，
+Runner 记 filtered_log(stage=jev_drop) 并保留 events 原文，供后台复核误杀。
 """
 
 from __future__ import annotations
 
 import asyncio
 import inspect
+from copy import copy
 from datetime import datetime
 from uuid import uuid4
 
@@ -34,6 +39,8 @@ class Runner:
         prefilter: Prefilter | None = None,
         now_fn=datetime.now,
         reminder_hook=None,
+        shadow_hook=None,
+        briefing_hook=None,
     ) -> None:
         self.settings = settings
         self.groups = groups
@@ -43,6 +50,8 @@ class Runner:
         self.classifier = classifier
         self.now_fn = now_fn
         self.reminder_hook = reminder_hook      # async (item, user_qq) -> None
+        self.shadow_hook = shadow_hook          # async (RawEvent, ClassifiedEvent) -> None
+        self.briefing_hook = briefing_hook      # async (ClassifiedEvent, Subscription) -> str
         self.deduper = Deduper()
         self.prefilter = prefilter or Prefilter(generic_words=groups.generic_words)
         self.stats = {"events": 0, "passed": 0, "dropped": 0,
@@ -67,13 +76,35 @@ class Runner:
 
         event_id = uuid4().hex[:12]
         self.deduper.register(d.content_hash, event_id)
-        item: ClassifiedEvent = self.classifier(
+        item = self.classifier(
             ev, event_id, profile.course if profile else None)
+        if inspect.isawaitable(item):
+            item = await item
+        if not isinstance(item, ClassifiedEvent):
+            # 模型判定不入库：原文仍写 events（复核误杀要能拿到原文），
+            # 重启后同内容拷贝按去重直接丢弃，不再重复花钱
+            await queries.insert_event(self.db, ev, event_id, d.content_hash)
+            reason = str(getattr(item, "reason", "") or "模型判定不入库")
+            await queries.log_filtered(self.db, event_id, "jev_drop", reason,
+                                       ev.text[:120])
+            self.stats["dropped"] += 1
+            return
         self._apply_hints(item, ev.hints)
         await queries.insert_event(self.db, ev, event_id, d.content_hash)
         await queries.insert_item(self.db, item)
         self.stats["passed"] += 1
+        if self.shadow_hook is not None:
+            # 影子抽样只记录不生效，放后台跑，不拖慢分发
+            asyncio.create_task(self._shadow(ev, item))
         await self._deliver(item, already=set())
+
+    async def _shadow(self, ev: RawEvent, item: ClassifiedEvent) -> None:
+        try:
+            res = self.shadow_hook(ev, item, self.db)
+            if inspect.isawaitable(res):
+                await res
+        except Exception as e:                  # 影子是旁路，绝不影响主流程
+            print(f"[runner] 影子抽样失败: {e!r}")
 
     @staticmethod
     def _apply_hints(item: ClassifiedEvent, hints: dict) -> None:
@@ -118,7 +149,17 @@ class Runner:
         for m in matcher.match_all(self.subs.subs.values(), item, now):
             if m.user_qq in already:
                 continue                      # fan-in 不重发
-            path = await self.deliverer.deliver(m.user_qq, item, m.kind)
+            personal = item
+            if self.briefing_hook is not None:
+                try:
+                    res = self.briefing_hook(copy(item), self.subs.subs[m.user_qq])
+                    if inspect.isawaitable(res):
+                        res = await res
+                    if isinstance(res, str) and res.strip():
+                        personal.briefing = res.strip()
+                except Exception as e:          # 简报失败不影响通知本身
+                    print(f"[runner] 个人简报生成失败: {e!r}")
+            path = await self.deliverer.deliver(m.user_qq, personal, m.kind)
             await queries.insert_delivery(
                 self.db, m.user_qq, item.event_id, self.settings.deliver_mode,
                 path, m.kind, item.urg)

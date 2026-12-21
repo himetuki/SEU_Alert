@@ -59,8 +59,17 @@ def main(argv: list[str] | None = None) -> int:
         if new != old:
             changes.append((r, old, new))
             if args.apply:
+                # ADR-042：cat2 是主类下的次类，不再写回 cat2=主类
+                from seu_alert.config import load_tree
+                from seu_alert.pipeline.taxonomy import default_catalog
+                tree_path = ROOT / "config" / "tree.yml"
+                try:
+                    catalog = load_tree(tree_path).catalog
+                except Exception:
+                    catalog = default_catalog()
+                secondary = catalog.normalize_secondary(new, None) or new
                 conn.execute("UPDATE items SET cat=?, cat2=? WHERE event_id=?",
-                             (new, new, r["event_id"]))
+                             (new, secondary, r["event_id"]))
 
     if args.apply:
         conn.commit()

@@ -55,7 +55,7 @@ def test_a3_delivery_and_a5_silence(tmp_path, settings, groups_cfg):
         files = _files(settings.outbox_dir, "100001")
         assert len(files) == 1, files
         content = (settings.outbox_dir / "100001" / files[0]).read_text(encoding="utf-8")
-        assert "【作业】" in content and "马原" in content and "11月15日" in content
+        assert "【作业 / problem_set】" in content and "马原" in content and "11月15日" in content
         assert runner.stats == {"events": 2, "passed": 1, "dropped": 1,
                                 "fan_in": 0, "delivered": 1}
 

@@ -66,6 +66,17 @@ class TestEvaluate:
         assert "分类指标" in report and "混淆矩阵" in report
         assert "deadline 提取" in report and "通过线" in report
 
-    def test_tree_classifier_not_ready(self):
-        with pytest.raises(SystemExit):
+    def test_tree_classifier_requires_jev_config(self, monkeypatch):
+        """tree 分类器已落地（ADR-035），但没配 JEV 端点/密钥时给出可行动提示。"""
+        monkeypatch.setenv("JEV_BASE_URL", "")
+        monkeypatch.setenv("JEV_API_KEY", "")
+        with pytest.raises(SystemExit) as ei:
             rg.get_classifier("tree")
+        assert "JEV 未配置" in str(ei.value)
+
+    def test_tree_classifier_built_when_configured(self, monkeypatch):
+        monkeypatch.setenv("JEV_BASE_URL", "https://jev.example.com")
+        monkeypatch.setenv("JEV_API_KEY", "test-key")
+        clf = rg.get_classifier("tree")
+        from seu_alert.pipeline.tree import TreeClassifier
+        assert isinstance(clf, TreeClassifier)
