@@ -585,7 +585,13 @@ class TestEngineClassify:
         item = asyncio.run(eng.classify(_ev(), "e1", "马原"))
         assert isinstance(item, ClassifiedEvent)
         assert item.cat == "homework" and item.urg == 2 and item.channel == "chaoxing"
-        assert item.deadline == "2026-12-15T23:59:00+08:00"
+        from datetime import datetime, timedelta, timezone
+        cst = timezone(timedelta(hours=8))
+        now = datetime.now(cst)
+        expected = datetime(now.year, 12, 15, 23, 59, tzinfo=cst)
+        if expected < now - timedelta(days=1):
+            expected = datetime(now.year + 1, 12, 15, 23, 59, tzinfo=cst)
+        assert item.deadline == expected.isoformat()
         assert item.deadline_src == "regex"
         assert "jev:root" in item.model_calls and "jev:branch" in item.model_calls
         # 分支只问属于该分支且对该类别有意义的题

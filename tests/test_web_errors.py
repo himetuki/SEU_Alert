@@ -53,3 +53,8 @@ class TestFriendlyError:
     def test_generic_fallback_strips_html(self):
         msg = friendly_error(RuntimeError("<b>boom</b> <i>detail</i>"))
         assert "boom" in msg and "<b>" not in msg
+
+    def test_wechat_search_captcha_mapped(self):
+        from seu_alert.adapters.web.wechat_mp import WechatMpError
+        msg = friendly_error(WechatMpError("东南大学文化素质教育中心: 搜狗要求验证码（反爬风控）"))
+        assert "搜狗" in msg and "验证码" in msg and "风控" in msg

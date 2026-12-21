@@ -30,6 +30,10 @@ from .cas import UA
 
 SOGOU_SEARCH = "https://weixin.sogou.com/weixin?type=2&query={query}"
 
+
+class WechatMpError(Exception):
+    """公众号公开搜索不可用（搜狗风控/验证码/空响应/接口改版）。"""
+
 EXTRACT_SYSTEM = """你是校园讲座信息提取助手。从公众号文章标题与正文中提取讲座/活动信息，
 只输出一行 JSON，不要任何其他文字：
 {"is_lecture": true或false, "title": "活动题目", "time": "活动时间（保留原文表述）",
@@ -183,6 +187,7 @@ async def scan(root: Path, *, client: Optional[httpx.AsyncClient] = None,
         client = httpx.AsyncClient(timeout=25, headers={"User-Agent": UA},
                                    follow_redirects=True)
     out: list[WebNotice] = []
+    errors: list[str] = []
     try:
         for acc in accounts:
             name = str(acc.get("name") or "").strip()
@@ -192,14 +197,32 @@ async def scan(root: Path, *, client: Optional[httpx.AsyncClient] = None,
             if not name:
                 continue
             try:
-                r = await client.get(SOGOU_SEARCH.format(query=name))
-                if r.status_code != 200 or "txt-box" not in r.text:
-                    if "验证码" in r.text or "antispider" in r.text:
-                        print(f"[wechat_mp:{key}] 搜狗要求验证码，本轮跳过")
-                    continue
-                items = parse_sogou_list(r.text)[:8]
-            except httpx.HTTPError:
+                r = await client.get(
+                    SOGOU_SEARCH.format(query=quote(name)),
+                    headers={
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                        "Referer": "https://weixin.sogou.com/",
+                    })
+            except httpx.HTTPError as e:
+                errors.append(f"{name}: 搜索请求失败（{type(e).__name__}）")
                 continue
+            if r.status_code != 200:
+                errors.append(f"{name}: 搜狗微信搜索 HTTP {r.status_code}")
+                continue
+            body = r.text or ""
+            lowered = body.lower()
+            if ("captcha" in str(r.url).lower() or "antispider" in lowered
+                    or "验证码" in body):
+                errors.append(f"{name}: 搜狗要求验证码（反爬风控）")
+                continue
+            if not body.strip():
+                errors.append(f"{name}: 搜狗返回空响应（可能触发验证码/风控）")
+                continue
+            if "txt-box" not in body:
+                errors.append(f"{name}: 搜狗结果页无文章列表（接口改版或风控）")
+                continue
+            items = parse_sogou_list(body)[:8]
             for it in items:
                 # 只保留该账号的文章（account 字段匹配；搜不到匹配时按标题相关性放宽）
                 if it["account"] and it["account"] != name:
@@ -240,4 +263,8 @@ async def scan(root: Path, *, client: Optional[httpx.AsyncClient] = None,
     finally:
         if owns:
             await client.aclose()
+    if errors:
+        if not out:
+            raise WechatMpError("；".join(errors[:3]))
+        print(f"[wechat_mp] 部分账号本轮失败: {'；'.join(errors[:3])}")
     return out

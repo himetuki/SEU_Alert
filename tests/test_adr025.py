@@ -14,6 +14,7 @@ from seu_alert.adapters.web.seu_lectures import (
     parse_lectures,
 )
 from seu_alert.adapters.web.wechat_mp import (
+    WechatMpError,
     build_notice_text,
     parse_mp_article,
     parse_sogou_list,
@@ -178,6 +179,36 @@ class TestWechatMpScan:
         notices = asyncio.run(scan(cfg, client=client, chat=None))
         assert len(notices) >= 1
         assert "讲座预告" in notices[0].text
+
+    def test_empty_search_response_raises_not_silent_zero(self, tmp_path):
+        """搜狗空 200（反爬/风控）必须显式报错，不能伪装成 0 条新增。"""
+        cfg = tmp_path / "wechat-mp.yml"
+        cfg.write_text(
+            "accounts:\n  - key: wzjy\n    name: 东南大学文化素质教育中心\n",
+            encoding="utf-8")
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["query"] = request.url.params.get("query")
+            return httpx.Response(200, text="", headers={"content-type": "text/plain"})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(WechatMpError, match="空响应"):
+            asyncio.run(scan(cfg, client=client, chat=None))
+        assert seen["query"] == "东南大学文化素质教育中心"
+
+    def test_captcha_search_response_raises(self, tmp_path):
+        cfg = tmp_path / "wechat-mp.yml"
+        cfg.write_text(
+            "accounts:\n  - key: wzjy\n    name: 东南大学文化素质教育中心\n",
+            encoding="utf-8")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="<html>请输入验证码 antispider</html>")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(WechatMpError, match="验证码"):
+            asyncio.run(scan(cfg, client=client, chat=None))
 
 
 # ---------------------------------------------------------------- 人文讲座（移植）

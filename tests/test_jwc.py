@@ -61,6 +61,32 @@ class TestParseList:
         assert parse_list_page("<html><body>无通知</body></html>", "jwxx",
                                "https://jwc.seu.edu.cn/x/list.htm") == []
 
+    def test_new_news_list_item_parses_all_internal_articles(self):
+        """新版 WebPlus 用嵌套 div 闭合，必须只跳过外链并收齐所有站内文章。"""
+        html = (
+            '<div class="news-list-item"><div class="news-item-body">'
+            '<div class="news-item-title"><a href="https://mp.weixin.qq.com/s/abc">外部转载</a></div>'
+            '<div class="news-item-date-ym">2026-12-14</div></div></div>'
+            '<div class="news-list-item"><div class="news-item-body">'
+            '<div class="news-item-title"><a href="/2026/1212/c21677a594133/page.htm" title="第一通知">'
+            '<font>第一通知</font></a></div>'
+            '<div class="news-item-date-ym">2026-12-12</div></div></div>'
+            '<div class="news-list-item"><div class="news-item-body">'
+            '<div class="news-item-title"><a href="/2026/1210/c21677a594001/page.htm"></a></div>'
+            '<div class="news-item-date-ym">2026-12-10</div></div></div>'
+            '<div class="news-list-item"><div class="news-item-body">'
+            '<div class="news-item-title"><a href="/2026/1209/c21677a594002/page.htm" title="属性标题"></a></div>'
+            '<div class="news-item-date-ym">2026-12-09</div></div></div>'
+        )
+        arts = parse_list_page(html, "zxdt", "https://jwc.seu.edu.cn/zxdt/list.htm")
+        assert len(arts) == 2
+        assert arts[0][0] == "https://jwc.seu.edu.cn/2026/1212/c21677a594133/page.htm"
+        assert arts[0][1] == "第一通知"
+        assert arts[0][2] == "2026-12-12"
+        assert arts[1][0] == "https://jwc.seu.edu.cn/2026/1209/c21677a594002/page.htm"
+        assert arts[1][1] == "属性标题"
+        assert arts[1][2] == "2026-12-09"
+
 
 class TestParseArticle:
     def test_title_content_attachments(self):

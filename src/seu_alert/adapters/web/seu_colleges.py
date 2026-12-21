@@ -89,10 +89,12 @@ def parse_list_page(html_text: str) -> list[tuple[str, str, str]]:
         path = f"/{y}/{md}/{cid}/page.htm"
         if path in seen:
             continue
-        seen.add(path)
         title = _strip_tags(inner)
         if not title:
+            # WebPlus 新版列表会在标题链接前放一条无文本的封面 <a>；
+            # 不能先占位 seen，否则同路径的标题链接会被误判为重复而丢弃。
             continue
+        seen.add(path)
         out.append((path, title, f"{y}{md}"))
     return out
 

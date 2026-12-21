@@ -39,6 +39,17 @@ class TestCollegesParser:
         assert "建筑学院" in title
         assert url_date.startswith("2026")
 
+    def test_image_anchor_before_title_anchor_is_not_deduped_away(self):
+        """WebPlus 列表先给封面空 <a> 再给标题 <a>，不能因先占位而丢掉文章。"""
+        html = (
+            '<div class="news_imgs"><a href="/2024/1104/c846a509043/page.htm"></a></div>'
+            '<div class="news_title"><a href="/2024/1104/c846a509043/page.htm">'
+            '交通学院组织退休教职工活动</a></div>'
+        )
+        arts = parse_list_page(html)
+        assert arts == [("/2024/1104/c846a509043/page.htm",
+                         "交通学院组织退休教职工活动", "20241104")]
+
     def test_parse_real_article_page(self):
         title, content, ts = parse_article_page(
             (FIXTURES / "arch_article.html").read_text(encoding="utf-8", errors="ignore"),

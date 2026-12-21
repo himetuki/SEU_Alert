@@ -41,14 +41,17 @@ _ARTICLE_RE = re.compile(
     r"""href=['"](?P<href>(?:https?://[^/'"]+)?/(?:[a-z0-9]+/)?(?P<y>\d{4})/(?P<md>\d{4})/(?P<cid>c[0-9a-z]+)(?:a\d+)?/page\.htm)['"][^>]*>(?P<inner>.*?)</a>""",
     re.S | re.I)
 
-# 兼容教务处"新版列表"：news-list-item 结构化节点
-_NEWS_LIST_ITEM_RE = re.compile(
-    r"""class=['"][^'"]*news-list-item[^'"]*['"][^>]*>(?P<body>.*?)</li>""", re.S | re.I)
+# 兼容教务处"新版列表"：news-list-item 结构化节点。
+# 新版用嵌套 div 闭合，不能等 </li>；按每个 news-list-item 起点切块最稳。
+_NEWS_LIST_ITEM_SPLIT_RE = re.compile(
+    r"""(?=<[^>]*\bclass=['"][^'"]*\bnews-list-item\b[^'"]*['"][^>]*>)""", re.S | re.I)
 _NEWS_ITEM_TITLE_RE = re.compile(
-    r"""class=['"][^'"]*news-item-title[^'"]*['"][^>]*>(?P<inner>.*?)</""", re.S | re.I)
+    r"""class=['"][^'"]*news-item-title[^'"]*['"][^>]*>(?P<inner>.*?)</(?:div|li)>""", re.S | re.I)
 _NEWS_ITEM_DATE_RE = re.compile(
     r"""class=['"][^'"]*news-item-date-ym[^'"]*['"][^>]*>(?P<inner>.*?)</""", re.S | re.I)
 _NEWS_ITEM_LINK_RE = re.compile(r"""<a[^>]+href=['"](?P<href>[^'"]+)['"][^>]*>""", re.I)
+_ARTICLE_PATH_RE = re.compile(
+    r"""/(?:\d{4})/(?:\d{4})/(c[0-9a-z]+)(?:a\d+)?/page\.htm(?:$|[?#])""", re.I)
 
 _TITLE_RES = (
     re.compile(r"""class=['"][^'"]*(?:arti_title|Article_Title)[^'"]*['"][^>]*>(.*?)</""", re.S),
@@ -184,17 +187,27 @@ def parse_list_page(html_text: str, column_id: str,
         seen.add(url)
         out.append((url, title, date, aid))
 
-    # --- 新版结构 ---
-    for item in _NEWS_LIST_ITEM_RE.finditer(html_text):
-        body = item.group("body")
+    # --- 新版结构：每个 news-list-item 是一块（div 嵌套，不能以 </li> 切分）---
+    blocks = _NEWS_LIST_ITEM_SPLIT_RE.split(html_text)
+    for body in blocks[1:]:
         tm = _NEWS_ITEM_TITLE_RE.search(body)
-        dm = _NEWS_ITEM_DATE_RE.search(body)
-        lm = _NEWS_ITEM_LINK_RE.search(body)
-        if not (tm and lm):
+        if not tm:
             continue
-        title = _strip_tags(tm.group("inner"))
+        title_html = tm.group("inner")
+        lm = _NEWS_ITEM_LINK_RE.search(title_html) or _NEWS_ITEM_LINK_RE.search(body)
+        if not lm:
+            continue
+        href = lm.group("href")
+        # 只收站内文章页；列表里的公众号转载等外链不进入归档
+        if not _ARTICLE_PATH_RE.search(href):
+            continue
+        title = _strip_tags(title_html)
+        if not title:
+            attr = re.search(r"""title=['"]([^'"]+)['"]""", lm.group(0), re.I)
+            title = attr.group(1).strip() if attr else ""
+        dm = _NEWS_ITEM_DATE_RE.search(body)
         date = _strip_tags(dm.group("inner")) if dm else ""
-        _push(lm.group("href"), title, date)
+        _push(href, title, date)
     if out:
         return out
 

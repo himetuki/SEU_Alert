@@ -90,6 +90,10 @@ def friendly_error(exc: BaseException) -> str:
                 "请重新登录并确认在校园网内后重试。")
 
     # ── 6. 项目自定义错误（保留原本就友好的中文，补齐上下文） ─────────
+    if "wechatmperror" in joined_names or "搜狗" in text:
+        if "验证码" in text or "风控" in text or "空响应" in text:
+            return "搜狗微信搜索触发验证码/风控，本轮未取到公众号文章；请稍后重试或降低扫描频率。"
+        return "公众号文章搜索失败：搜狗微信搜索暂不可用，请稍后重试。"
     if "labor_username" in low or "未配置 labor" in low:
         return "未配置劳动教育平台账号：请在 .env 填 LABOR_USERNAME / LABOR_PASSWORD。"
     if "cas 登录失败" in low or "cas登录失败" in low:
