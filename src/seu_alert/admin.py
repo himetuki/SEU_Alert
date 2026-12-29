@@ -46,6 +46,7 @@ from . import settings_io
 from .admin_review import (ReviewAdmin, register_routes as register_review_routes,
                            same_origin)
 from .review_page import REVIEW_CSS, REVIEW_HTML, REVIEW_JS
+from .ui_brand import SEU_EMBLEM_DATA_URI
 from .ui_theme import (HARMONY_CSS, HARMONY_JS, HARMONY_REVIEW_CSS,
                        ICON_SPRITE, ORBIT_BACKDROP)
 from .yamlio import atomic_write_yaml
@@ -393,6 +394,9 @@ details.cfg-section[open] summary::before{content:"▾ "}
       <div class="grp">系统</div>
       <button class="nav-item" data-view="config"><span class="ic" data-icon="settings"></span><span>配置概览</span></button>
     </nav>
+    <div class="drawer-brand">
+      <img class="seu-emblem" src="<!----SEU_EMBLEM---->" alt="东南大学校标" width="166" height="166" draggable="false">
+    </div>
     <div class="drawer-footer">
       <button class="theme-btn" id="themeToggle" type="button"><span class="theme-icon" data-icon="sun"></span><span>切换主题</span></button>
     </div>
@@ -454,7 +458,7 @@ details.cfg-section[open] summary::before{content:"▾ "}
             <div class="kpi" id="kpiSubs">·</div>
             <div class="sub">订阅配置条数</div>
           </div>
-          <div class="panel">
+          <div class="panel span-2">
             <h3><span data-icon="send"></span>分发模式</h3>
             <div class="kpi yellow" id="kpiMode" style="font-size:20px">·</div>
             <div class="sub">file / pushplus / qq</div>
@@ -848,7 +852,7 @@ function renderDashboard(){
 }
 
 /* ═══ 采集源视图 ═══ */
-function renderSources(){
+function renderSourceMonitor(){
   const st=state.st||{},srcs=st.sources||[];
   $("sourcesBody").innerHTML=srcs.map(s=>{
     const enabled=s.enabled!==false;
@@ -1115,7 +1119,7 @@ function renderEnv(d){
   $("envSections").innerHTML=html;
 }
 
-function renderSources(d){
+function renderSourceConfig(d){
   $("sSources").innerHTML=(d.sources||[]).map(s=>
     `<div class="src-row" data-id="${esc(s.id)}">`+
     `<div><span class="src-name">${esc(s.name)}</span><span class="src-kind">${esc(s.kind)}</span></div>`+
@@ -1416,7 +1420,7 @@ function setConfigSections(open){
 function fillSettings(d){
   syncCategoryDirectory(d.tree);
   settingsData=d;
-  renderEnv(d); renderSources(d); renderWechat(d); renderJwc(d); renderLs(d);
+  renderEnv(d); renderSourceConfig(d); renderWechat(d); renderJwc(d); renderLs(d);
   renderGroups(d); renderColleges(d); renderTree(d); renderCls(d);
   document.querySelectorAll(".hier-cats").forEach(syncHierarchical);
   const l=d.yaml?.labor||{}, lec=d.yaml?.seu_lectures||{};
@@ -1719,7 +1723,7 @@ async function refreshAll(){
   if(its.ok)state.items=its.items||[];
   const sb=await api("/api/subs");
   if(sb.ok)state.subs=sb.subs||[];
-  [renderDashboard,renderSources,renderStream,renderReminders,renderSubs]
+  [renderDashboard,renderSourceMonitor,renderStream,renderReminders,renderSubs]
     .forEach(fn=>{try{fn()}catch(e){console.error(fn.name,e)}});
 }
 $("btnRefresh").addEventListener("click",()=>{refreshAll();toast("已刷新")});
@@ -1790,6 +1794,7 @@ _PAGE = (_PAGE_TEMPLATE
          .replace("<!----HARMONY_JS---->", f"<script>\n{HARMONY_JS}\n</script>")
          .replace("<!----ICON_SPRITE---->", ICON_SPRITE)
          .replace("<!----ORBIT_BACKDROP---->", ORBIT_BACKDROP)
+         .replace("<!----SEU_EMBLEM---->", SEU_EMBLEM_DATA_URI)
          .replace("/*--HARMONY_CSS--*/", HARMONY_CSS)
          .replace("/*--REVIEW_CSS--*/", REVIEW_CSS)
          .replace("/*--HARMONY_REVIEW_CSS--*/", HARMONY_REVIEW_CSS)
